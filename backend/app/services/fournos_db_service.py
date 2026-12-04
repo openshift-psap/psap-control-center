@@ -142,8 +142,25 @@ async def upsert_job(session: AsyncSession, **kwargs: Any) -> FournosJob:
         .on_conflict_do_update(index_elements=["name"], set_=update_cols)
         .returning(FournosJob)
     )
+    bucket = settings.RHAIIS_REPORTS_S3_BUCKET
+    overrides = kwargs.get("config_overrides")
+    analysis_enabled = (
+        bucket and kwargs.get("project") == "rhaiis" and not kwargs.get("is_lock")
+        and kwargs.get("trigger_type") != "recurring-parent"
+        and isinstance(overrides, dict)
+        and str(overrides.get("rhaiis.agent_analysis.enabled")).lower() in ("true", "1")
+    )
+    if analysis_enabled:
+        from app.services.rhaiis_reports import TERMINAL_JOB_STATUSES, analysis_jobs
+        from app.services.report_events import notify_on_commit
+        previous = await session.scalar(analysis_jobs(FournosJob.status).where(FournosJob.name == kwargs["name"]))
+
     result = await session.execute(stmt)
-    return result.scalar_one()
+    job = result.scalar_one()
+    if analysis_enabled and previous != kwargs.get("status"):
+        action = "scan" if kwargs.get("status") in TERMINAL_JOB_STATUSES else "jobs"
+        await notify_on_commit(session, bucket, action)
+    return job
 
 
 async def add_job_event(
@@ -419,6 +436,16 @@ async def get_requester_subjects_by_names(
     }
 
 
+async def get_requesters_by_names(session: AsyncSession, names: Sequence[str]) -> dict[str, dict]:
+    if not names:
+        return {}
+    result = await session.execute(select(
+        FournosJob.name, FournosJob.requester_subject, FournosJob.requester_name,
+    ).where(FournosJob.name.in_(names)))
+    return {name: {"subject": subject, "name": display_name}
+            for name, subject, display_name in result.all() if subject}
+
+
 async def list_jobs(
     session: AsyncSession,
     *,
@@ -427,6 +454,7 @@ async def list_jobs(
     status: Optional[str] = None,
     owner: Optional[str] = None,
     requester_subject: Optional[str] = None,
+    requester_owner_aliases: Optional[Sequence[str]] = None,
     query: Optional[str] = None,
     identity: Optional[str] = None,
     failure_outcome: Optional[str] = None,
@@ -459,7 +487,13 @@ async def list_jobs(
     if owner:
         filters.append(FournosJob.owner == owner)
     if requester_subject:
-        filters.append(FournosJob.requester_subject == requester_subject)
+        filters.append(or_(
+            FournosJob.requester_subject == requester_subject,
+            and_(
+                func.coalesce(FournosJob.requester_subject, "") == "",
+                func.lower(func.trim(FournosJob.owner)).in_(requester_owner_aliases or []),
+            ),
+        ))
     if query:
         filters.append(
             _text_search_expression(

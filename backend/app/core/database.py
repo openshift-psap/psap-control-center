@@ -304,9 +304,11 @@ async def _normalize_status_values(conn):
 
 
 async def init_db():
+    from app.models.account_connection import AccountConnection  # noqa: F401
     from app.models.cluster import Cluster  # noqa: F401
     from app.models.reservation import Reservation  # noqa: F401
     from app.models.user import User  # noqa: F401
+    from app.models.user_identity import UserIdentity  # noqa: F401
     from app.models.gpu_pod_history import GpuPodHistory  # noqa: F401
     from app.models.setting import Setting  # noqa: F401
     from app.models.user_preference import UserPreference  # noqa: F401
@@ -314,6 +316,7 @@ async def init_db():
     from app.models.node_history import NodeHistory  # noqa: F401
     from app.models.instance_type_rate import InstanceTypeRate  # noqa: F401
     from app.models.cost_snapshot import CostSnapshot  # noqa: F401
+    from app.models.rhaiis_report import RhaiisReport  # noqa: F401
     from app.models.fournos_job import (  # noqa: F401
         FournosCptRunJobArchive,
         FournosHistoryPreference,

@@ -1,5 +1,8 @@
+import { jobOwner } from '../utils/jobOwner'
+import { reportPath } from '../utils/rhaiisReportLinks'
 import { useState, useEffect, useMemo, useRef, Fragment } from 'react'
 import { useParams, Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
   ArrowLeftIcon,
   PlayIcon,
@@ -18,7 +21,8 @@ import {
   ForwardIcon,
 } from '@heroicons/react/24/solid'
 import clsx from 'clsx'
-import { isAdmin, isAuthenticated } from '../stores/authStore'
+import { getPreferenceAccount, isAdmin, isAuthenticated } from '../stores/authStore'
+import { rhaiisReportsApi } from '../services/api'
 import {
   useFournosJob,
   useCancelJob,
@@ -338,9 +342,18 @@ function jobLoadErrorMessage(error: unknown): string {
 
 export default function TestingJobDetail() {
   const { name } = useParams<{ name: string }>()
-  const { data, isLoading, error, refetch } = useFournosJob(name)
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
+  const sourceReportId = searchParams.get('report') || ''
+  const fromReport = /^[0-9a-f]{64}$/.test(sourceReportId)
+  const { data, isLoading, error, refetch } = useFournosJob(name, fromReport)
+  const jobNotFound = !data && (error as { response?: { status?: number } } | null)?.response?.status === 404
+  const sourceReport = useQuery({
+    queryKey: ['rhaiis-report', getPreferenceAccount(), sourceReportId],
+    queryFn: ({ signal }) => rhaiisReportsApi.get(sourceReportId, signal),
+    enabled: fromReport && jobNotFound && isAuthenticated(),
+    retry: false,
+  })
   const cancelJob = useCancelJob()
   const rerunJob = useRerunJob()
   const updateRunGroups = useUpdateJobRunGroups(name)
@@ -384,10 +397,29 @@ export default function TestingJobDetail() {
     }
   }, [pods, phase, autoSelected, selectedPod])
 
-  if (isLoading) {
+  if (isLoading || sourceReport.isLoading) {
     return (
       <div className="flex items-center justify-center py-20">
         <ArrowPathIcon className="h-8 w-8 text-gray-300 animate-spin" />
+      </div>
+    )
+  }
+
+  if (jobNotFound && fromReport && isAuthenticated() && sourceReport.data && sourceReport.data.job === name) {
+    const report = sourceReport.data
+    return (
+      <div className="space-y-4">
+        <Link to={reportPath(sourceReportId)} className="inline-flex items-center gap-1 text-sm text-indigo-600 hover:underline">
+          <ArrowLeftIcon className="h-4 w-4" /> Back to report
+        </Link>
+        <section className="card space-y-2 p-6">
+          <h1 className="break-all text-xl font-semibold text-gray-900">{name}</h1>
+          <p className="text-sm text-gray-600">Job history is unavailable in this Control Center.</p>
+          {report.model && <p className="text-sm text-gray-900">{report.model}</p>}
+          {report.candidate && report.baseline && (
+            <p className="text-sm text-gray-600">{report.candidate} vs baseline {report.baseline}</p>
+          )}
+        </section>
       </div>
     )
   }
@@ -612,7 +644,7 @@ export default function TestingJobDetail() {
           <dl className="grid grid-cols-1 gap-x-8 gap-y-3 text-sm sm:grid-cols-[minmax(9rem,12rem)_minmax(0,1fr)]">
             <dt className="text-gray-500">Display Name</dt><dd className="break-all text-gray-800">{String(spec.displayName || '-')}</dd>
             <dt className="text-gray-500">Namespace</dt><dd className="text-gray-800"><code>{String(meta.namespace || (isHistorical ? 'Not recorded' : '-'))}</code></dd>
-            <dt className="text-gray-500">Owner</dt><dd className="text-gray-800">{String(spec.owner || '-')}</dd>
+            <dt className="text-gray-500">Owner</dt><dd className="text-gray-800">{jobOwner({ owner: spec.owner, user_association: data.job.user_association })}</dd>
             <dt className="text-gray-500">Pipeline</dt><dd className="text-gray-800"><code>{String(spec.pipeline || '-')}</code></dd>
             <dt className="text-gray-500">Cluster</dt><dd className="text-gray-800"><code>{String(spec.cluster || '-')}</code></dd>
             <dt className="text-gray-500">Exclusive</dt><dd className="text-gray-800">{spec.exclusive ? 'Yes' : 'No'}</dd>

@@ -5,7 +5,7 @@ import os
 
 class Settings(BaseSettings):
     PROJECT_NAME: str = "PSAP Control Center"
-    VERSION: str = "1.9.0"  # x-release-please-version
+    VERSION: str = "1.10.0"  # x-release-please-version
     API_V1_PREFIX: str = "/api/v1"
     
     DATABASE_URL: str = "sqlite+aiosqlite:///./psap_control_center.db"
@@ -41,6 +41,15 @@ class Settings(BaseSettings):
     GOOGLE_ALLOWED_DOMAIN: Optional[str] = None
     GOOGLE_ADMIN_EMAILS: str = ""
 
+    # Optional account linking for job attribution, independent of CC sign-in.
+    GITHUB_OAUTH_CLIENT_ID: str = ""
+    GITHUB_OAUTH_CLIENT_SECRET: str = ""
+    GITHUB_OAUTH_REDIRECT_URI: str = ""
+    SLACK_OAUTH_CLIENT_ID: str = ""
+    SLACK_OAUTH_CLIENT_SECRET: str = ""
+    SLACK_OAUTH_REDIRECT_URI: str = ""
+    JOB_OWNER_SLACK_WORKSPACE: str = ""
+
     HEARTH_ENABLED: bool = True
     HEARTH_NAMESPACE: str = "hearth"
     HEARTH_KUBECONFIG_PATH: Optional[str] = None
@@ -59,6 +68,11 @@ class Settings(BaseSettings):
     # Read-only source for Fournos history imports and optional CPT archive sync.
     FOURNOS_ARCHIVE_DATABASE_URL: Optional[str] = None
     FOURNOS_CPT_ARCHIVE_SYNC_INTERVAL_SECONDS: int = 0
+
+    # Read-only catalog for Forge RHAIIS agent-analysis reports.
+    RHAIIS_REPORTS_S3_BUCKET: str = ""
+    RHAIIS_REPORTS_S3_REGION: str = "us-east-1"
+    RHAIIS_REPORTS_SYNC_SECONDS: int = 60
 
     # Tekton CRD settings
     TEKTON_API_GROUP: str = "tekton.dev"
