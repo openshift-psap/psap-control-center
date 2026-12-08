@@ -1,3 +1,4 @@
+import { jobOwner } from '../utils/jobOwner'
 import { useState, useMemo, useEffect, useRef, useCallback, useId, Fragment, type ComponentType } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { Menu, Transition } from '@headlessui/react'
@@ -438,7 +439,7 @@ export function JobsTable({
                   {job.name}
                 </Link>
               </td>
-              <td className="px-4 py-3 text-base text-gray-500">{job.owner || '-'}</td>
+              <td className="px-4 py-3 text-base text-gray-500">{jobOwner(job)}</td>
               <td className="px-4 py-3 text-base text-gray-900">{job.project || '-'}</td>
               <td className="px-4 py-3 text-base text-gray-700">
                 <code
@@ -1681,13 +1682,13 @@ function RecurringJobsPanel() {
     const rows = (recurringJobs || []).filter((r) => {
       if (cluster && r.cluster !== cluster) return false
       if (status && r.phase !== status) return false
-      if (q && !`${r.name} ${r.project} ${r.owner}`.toLowerCase().includes(q)) return false
+      if (q && !`${r.name} ${r.project} ${r.owner} ${jobOwner(r)}`.toLowerCase().includes(q)) return false
       return true
     })
     return sortRows(rows, sort, {
       name: (r) => r.name.toLowerCase(),
       project: (r) => r.project.toLowerCase(),
-      owner: (r) => (r.owner || '').toLowerCase(),
+      owner: (r) => jobOwner(r).toLowerCase(),
       schedule: (r) => r.schedule,
       cluster: (r) => r.cluster.toLowerCase(),
       phase: (r) => r.phase || '',
@@ -1734,7 +1735,7 @@ function RecurringJobsPanel() {
                     </Link>
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-900">{r.project}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500">{r.owner || '-'}</td>
+                  <td className="px-4 py-3 text-sm text-gray-500">{jobOwner(r)}</td>
                   <td className="px-4 py-3 text-sm text-gray-500">
                     <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs">{r.schedule}</code>
                   </td>
@@ -1788,13 +1789,13 @@ function ClusterLocksPanel() {
     const rows = (locks || []).filter((l) => {
       if (cluster && l.cluster !== cluster) return false
       if (status && l.phase !== status) return false
-      if (q && !`${l.cluster} ${l.reason} ${l.owner}`.toLowerCase().includes(q)) return false
+      if (q && !`${l.cluster} ${l.reason} ${l.owner} ${jobOwner(l)}`.toLowerCase().includes(q)) return false
       return true
     })
     return sortRows(rows, sort, {
       cluster: (l) => l.cluster.toLowerCase(),
       reason: (l) => (l.reason || '').toLowerCase(),
-      owner: (l) => (l.owner || '').toLowerCase(),
+      owner: (l) => jobOwner(l).toLowerCase(),
       starts: (l) => l.scheduled_start_time || l.created_at || '',
       until: (l) => l.lock_until || '',
       phase: (l) => l.phase || '',
@@ -1839,7 +1840,7 @@ function ClusterLocksPanel() {
                     </span>
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-700">{l.reason || '-'}</td>
-                  <td className="px-4 py-3 text-sm text-gray-500">{l.owner || '-'}</td>
+                  <td className="px-4 py-3 text-sm text-gray-500">{jobOwner(l)}</td>
                   <td className="px-4 py-3 text-sm text-gray-500">{l.scheduled_start_time ? new Date(l.scheduled_start_time).toLocaleString() : 'now'}</td>
                   <td className="px-4 py-3 text-sm text-gray-500">{l.lock_until ? new Date(l.lock_until).toLocaleString() : 'indefinite'}</td>
                   <td className="px-4 py-3 text-sm">
@@ -2304,6 +2305,7 @@ export default function Testing() {
     const next = new URLSearchParams(searchParams)
     next.set('tab', tab)
     next.delete('page')
+    next.delete('report')
     setSearchParams(next)
     setPage(1)
   }
@@ -2364,7 +2366,7 @@ export default function Testing() {
       </div>
 
       {isJobsTab && (
-        <div className="inline-flex items-center gap-2" role="tablist" aria-label="Jobs views">
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Testing views">
           {([
             { id: 'live', label: 'Live', icon: PlayIcon },
             { id: 'history', label: 'History', icon: ClockIcon },

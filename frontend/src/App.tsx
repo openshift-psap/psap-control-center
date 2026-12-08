@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback } from 'react'
 import { isAxiosError } from 'axios'
-import { Routes, Route, Navigate, Link } from 'react-router-dom'
+import { Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom'
 import Layout from './components/Layout'
 import Dashboard from './pages/Dashboard'
 import Clusters from './pages/Clusters'
@@ -11,10 +11,12 @@ import Testing from './pages/Testing'
 import TestingJobDetail from './pages/TestingJobDetail'
 import ScheduleRuns from './pages/ScheduleRuns'
 import Results from './pages/Results'
+import RhaiisReports from './components/RhaiisReports'
+import { REPORTS_PATH, reportCatalogPath } from './utils/rhaiisReportLinks'
 import Settings from './pages/Settings'
 import CostExplorer from './pages/CostExplorer'
-import { clearSession, getSession, isAdmin, setSession } from './stores/authStore'
-import { authApi } from './services/api'
+import { clearSession, getSession, isAdmin, isAuthenticated, setSession } from './stores/authStore'
+import { authApi, consumeReportLoginDestination } from './services/api'
 import toast from 'react-hot-toast'
 
 const OAUTH_QUERY_KEYS = [
@@ -54,6 +56,13 @@ function consumeOAuthCallback() {
 // copy the authorization code or state into their Referer header.
 const oauthCallback = consumeOAuthCallback()
 
+function TestingRoute() {
+  const { search, hash } = useLocation()
+  const params = new URLSearchParams(search)
+  if (params.get('tab') === 'reports') return <Navigate to={reportCatalogPath(params) + hash} replace />
+  return <Testing />
+}
+
 function NotFound() {
   return (
     <div className="text-center py-12">
@@ -67,6 +76,7 @@ function NotFound() {
 }
 
 function App() {
+  const navigate = useNavigate()
   const [, setAuthTick] = useState(0)
   const syncAuth = useCallback(() => setAuthTick(t => t + 1), [])
 
@@ -83,6 +93,8 @@ function App() {
         if (code && state) {
           const session = await authApi.completeGoogleLogin(code, state)
           setSession(session)
+          const reportDestination = consumeReportLoginDestination()
+          if (reportDestination) navigate(reportDestination, { replace: true })
           toast.success(`Welcome, ${session.name || session.email || session.username}`)
         } else if (oauthError) {
           toast.error('Google sign-in was cancelled or denied')
@@ -123,12 +135,13 @@ function App() {
         <Route path="clusters/:id" element={<ClusterDetail />} />
         <Route path="reservations" element={<Reservations />} />
         <Route path="calendar" element={<Calendar />} />
-        <Route path="testing" element={<Testing />} />
+        <Route path="testing" element={<TestingRoute />} />
         <Route path="testing/jobs/:name" element={<TestingJobDetail />} />
         <Route path="testing/schedules/:name/runs" element={<ScheduleRuns />} />
         <Route path="results" element={<Results />} />
+        <Route path={REPORTS_PATH} element={<RhaiisReports authenticated={isAuthenticated()} />} />
         <Route path="cost-explorer" element={isAdmin() ? <CostExplorer /> : <Navigate to="/dashboard" replace />} />
-        <Route path="settings" element={isAdmin() ? <Settings /> : <Navigate to="/dashboard" replace />} />
+        <Route path="settings" element={<Settings />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>

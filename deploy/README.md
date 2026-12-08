@@ -119,6 +119,19 @@ creation commands, and rotation procedures are intentionally excluded from
 this repository. The Google OAuth redirect URI must exactly match an authorized
 redirect URI configured for its web client.
 
+To enable **Results → RHAIIS analysis reports**, set `RHAIIS_REPORTS_S3_BUCKET=psap-dashboard-data`
+and `RHAIIS_REPORTS_S3_REGION=us-east-1`. Give the backend an AWS SDK credential
+chain with `s3:ListBucket` restricted to the `reports/rhaiis/` prefix and
+`s3:GetObject` on its objects. The backend indexes that prefix on startup, on
+completion of analysis-enabled jobs, and every `RHAIIS_REPORTS_SYNC_SECONDS`
+(60 by default) to catch late uploads and older HTML. In PostgreSQL deployments,
+each API process uses one dedicated connection for `LISTEN/NOTIFY`. An advisory
+lock elects one scanner per database and bucket. All replicas serve report
+status from the shared catalog. The SQLite development stack uses a single process.
+The frontend proxy passes the catalog event stream through without buffering.
+Set Forge's `rhaiis.s3.report_viewer_url` to this Control Center's HTTPS base URL
+to include authenticated report links in new analysis notifications.
+
 ### 5. Create persistent volume claims
 
 ```bash
@@ -191,6 +204,13 @@ oc get pods
 oc get route psap-control-center
 curl -k https://control-center.<apps-domain>/api/v1/health
 ```
+
+## Google SSO and account linking
+
+Follow the [SSO and account-linking setup guide](../docs/ACCOUNT_OAUTH.md) to
+register Google, GitHub and Slack applications against the HTTPS frontend Route,
+load their credentials from a backend Secret, and verify job attribution. Slack
+requires its own OAuth app credentials; the notification webhook is separate.
 
 ## Hearth/Management-Cluster Permissions
 

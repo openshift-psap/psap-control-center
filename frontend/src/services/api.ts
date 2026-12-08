@@ -1,3 +1,4 @@
+import { isReportId, isReportLocation, isReportNoteId, reportCatalogPath } from '../utils/rhaiisReportLinks'
 import axios from 'axios'
 import type {
   Cluster,
@@ -70,6 +71,100 @@ export interface PanelParams {
   signal?: AbortSignal
   saved_only: boolean
   known_changed_at?: string | null
+}
+
+export type RhaiisReportStatus = 'ready' | 'queued' | 'generating' | 'no-report'
+
+export interface RhaiisReportEntry {
+  id: string
+  status: RhaiisReportStatus
+  job: string
+  has_job: boolean
+  model: string
+  candidate: string
+  baseline: string
+  cluster: string
+  accelerator: string
+  filename: string
+  timestamp: string
+  timestamp_kind: 'generated' | 'uploaded' | 'requested'
+}
+
+export interface RhaiisReportNoteBody {
+  body: string
+  section: string
+}
+
+export interface RhaiisReportNote extends RhaiisReportNoteBody {
+  id: string
+  author: string
+  created_at: string
+  updated_at: string | null
+  can_edit: boolean
+  can_delete: boolean
+}
+
+export interface RhaiisReportNotePage {
+  notes: RhaiisReportNote[]
+  focused_note: RhaiisReportNote | null
+  has_more: boolean
+}
+
+export interface RhaiisReportList {
+  reports: RhaiisReportEntry[]
+  total: number
+  facets: Record<string, string[]>
+  last_synced: string | null
+  sync_delayed: boolean
+}
+
+const reportNotesUrl = (reportId: string) => `/rhaiis/reports/${encodeURIComponent(reportId)}/notes`
+const reportNoteUrl = (reportId: string, noteId: string) => `${reportNotesUrl(reportId)}/${encodeURIComponent(noteId)}`
+
+export const rhaiisReportsApi = {
+  list: async (params: Record<string, string | number>, signal?: AbortSignal): Promise<RhaiisReportList> =>
+    (await api.get('/rhaiis/reports', { params, signal })).data,
+  get: async (id: string, signal?: AbortSignal): Promise<RhaiisReportEntry> =>
+    (await api.get(`/rhaiis/reports/${encodeURIComponent(id)}`, { signal })).data,
+  htmlUrl: (id: string) => `/api/v1/rhaiis/reports/${encodeURIComponent(id)}/html`,
+  notes: async (reportId: string, page: number, focus: string | undefined, signal?: AbortSignal): Promise<RhaiisReportNotePage> =>
+    (await api.get(reportNotesUrl(reportId), { params: { page, focus }, signal })).data,
+  addNote: async (reportId: string, payload: RhaiisReportNoteBody): Promise<RhaiisReportNote> =>
+    (await api.post(reportNotesUrl(reportId), payload)).data,
+  editNote: async (reportId: string, noteId: string, payload: RhaiisReportNoteBody): Promise<RhaiisReportNote> =>
+    (await api.patch(reportNoteUrl(reportId, noteId), payload)).data,
+  deleteNote: async (reportId: string, noteId: string): Promise<void> => {
+    await api.delete(reportNoteUrl(reportId, noteId))
+  },
+}
+
+const reportLoginKey = 'rhaiis-report-after-login'
+
+function reportLoginQuery(query: URLSearchParams): URLSearchParams | undefined {
+  const reportId = query.get('report')
+  if (reportId !== null && !isReportId(reportId)) return
+  const destination = new URLSearchParams()
+  if (reportId) {
+    destination.set('report', reportId)
+    const noteId = query.get('note')
+    if (isReportNoteId(noteId)) destination.set('note', noteId)
+  }
+  for (const [key, value] of query) {
+    if (key.startsWith('report_')) destination.set(key, value)
+  }
+  return destination
+}
+
+export function consumeReportLoginDestination(): string | undefined {
+  try {
+    const storedQuery = window.sessionStorage.getItem(reportLoginKey)
+    window.sessionStorage.removeItem(reportLoginKey)
+    if (storedQuery === null) return
+    const query = reportLoginQuery(new URLSearchParams(storedQuery))
+    if (query) return reportCatalogPath(query)
+  } catch {
+    // Storage availability does not affect the sign-in session.
+  }
 }
 
 export const clusterApi = {
@@ -361,6 +456,14 @@ export const authApi = {
   },
 
   loginWithGoogle: (): void => {
+    const params = new URLSearchParams(window.location.search)
+    const query = isReportLocation(window.location.pathname, params) ? reportLoginQuery(params) : undefined
+    try {
+      if (query) window.sessionStorage.setItem(reportLoginKey, query.toString())
+      else window.sessionStorage.removeItem(reportLoginKey)
+    } catch {
+      // Sign-in works without restoring the report destination.
+    }
     window.location.assign('/api/v1/auth/google/login')
   },
 
@@ -377,6 +480,27 @@ export const authApi = {
     const { data } = await api.get('/auth/me')
     return data
   },
+}
+
+export type AccountProvider = 'github' | 'slack'
+export interface AccountConnection {
+  provider: AccountProvider
+  username: string
+  name: string
+  workspace_id: string
+  connected_at: string
+}
+
+export const accountConnectionsApi = {
+  list: async (): Promise<{ user_display_name?: string; connections: AccountConnection[]; available: Record<AccountProvider, boolean> }> => {
+    const { data } = await api.get('/auth/connections')
+    return data
+  },
+  connect: async (provider: AccountProvider): Promise<{ url: string }> => {
+    const { data } = await api.post(`/auth/connections/${provider}/connect`)
+    return data
+  },
+  disconnect: async (provider: AccountProvider): Promise<void> => { await api.delete(`/auth/connections/${provider}`) },
 }
 
 export interface SlackSettings {
