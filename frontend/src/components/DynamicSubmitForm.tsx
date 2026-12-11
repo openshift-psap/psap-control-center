@@ -5,7 +5,7 @@ import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
-import { getProjectSubmitAdapter } from './rhaiis/rhaiisSubmitAdapter'
+import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
 import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
@@ -31,9 +31,7 @@ import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupRefe
 // selected model via `/fournos/submit-matrix` — this is the exact same
 // renderer for every project, no per-project branch.
 
-export interface SubmitBasics {
-  cluster: string
-  clusterGpuType?: string
+export interface SubmitBasics extends ProjectSubmitBasics {
   pipeline: string
   owner: string
   priority: string
@@ -179,6 +177,8 @@ export default function DynamicSubmitForm({
   onMatrixConstraintsChange,
   onRhaiisCptModeChange,
   matrixClusterValid,
+  llmDReservation,
+  gpuReservationValid = true,
   onOpenScheduleModal,
   singlePage = false,
   matrixPipelinePortalTarget,
@@ -194,6 +194,8 @@ export default function DynamicSubmitForm({
   onMatrixConstraintsChange?: (constraints: MatrixClusterConstraints | null) => void
   onRhaiisCptModeChange?: (isCptMode: boolean) => void
   matrixClusterValid?: boolean
+  llmDReservation?: { gpu_type: string; gpu_count: number; verify_hearth_target: boolean }
+  gpuReservationValid?: boolean
   /** Opens the shared ClusterScheduleModal (owned by the parent page) — the
    * "Defer / Set Recurring…" decision lives on this review step, once
    * every other field is finalized, not earlier in the wizard. */
@@ -227,10 +229,10 @@ export default function DynamicSubmitForm({
   const workloadField = activeFields.find((field) => field.key === 'workload')
   const engineField = activeFields.find((field) => field.key === 'engine')
   const derived = projectAdapter?.getDerivedState(basics, activeFields, values) || {
-    gpuType: basics.clusterGpuType || '',
+    gpuType: project === 'llm_d' ? llmDReservation?.gpu_type || '' : basics.clusterGpuType || '',
     selectedModelTp: 1,
     tpSize: 1,
-    gpuCount: 1,
+    gpuCount: llmDReservation?.gpu_count ?? 1,
   }
   const autoEngineVersionRef = useRef('')
 
@@ -510,8 +512,9 @@ export default function DynamicSubmitForm({
         run_group_ids: basics.runGroupIds,
         use_latest_main: basics.useLatestMain,
         priority: basics.priority,
-        gpu_type: derived.gpuType,
-        gpu_count: derived.gpuCount,
+        ...(project === 'llm_d' ? llmDReservation : {
+          gpu_type: derived.gpuType, gpu_count: derived.gpuCount,
+        }),
         ...schedulingRequestFields(basics.scheduling),
       })
       onSubmitted?.(result.job_name)
@@ -538,7 +541,7 @@ export default function DynamicSubmitForm({
         : value !== undefined && value !== null && value !== ''
     })
   const projectFieldsValid = projectAdapter?.validate(activeMode, values, derived) ?? true
-  const formValid = requiredFieldsValid && projectFieldsValid
+  const formValid = requiredFieldsValid && projectFieldsValid && gpuReservationValid
   const canSubmit = isMatrix
     ? !submitMatrix.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid && !!selectedPipeline && matrixJobCount > 0 && matrixWorkloadExecutionCount > 0 && (!(selectedPipeline.clusters?.length) || selectedPipelineClusterSupported) && (!isRhaiisCpt || matrixClusterValid !== false)
     : !submitJob.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid
@@ -991,6 +994,9 @@ export default function DynamicSubmitForm({
                 <ReviewRow label="Cluster" value={basics.cluster} missing={!basics.cluster.trim()} />
                 <ReviewRow label="Pipeline" value={basics.pipeline} />
                 {projectAdapter?.renderReviewBasics(derived)}
+                {project === 'llm_d' && (
+                  <ReviewRow label="GPU reservation" value={derived.gpuType ? `${derived.gpuCount} × ${derived.gpuType}` : 'None'} />
+                )}
                 {basics.owner && <ReviewRow label="Requested by" value={basics.owner} />}
                 <ReviewRow label="Priority" value={basics.priority || 'Cluster default (no priority class)'} />
                 {basics.exclusive && <ReviewRow label="Exclusive" value="Yes" />}

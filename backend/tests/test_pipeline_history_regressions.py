@@ -22,6 +22,7 @@ from app.schemas.fournos import (
     SubmitMatrixModelInput,
     SubmitMatrixRequest,
 )
+from app.schemas.hearth import HearthClusterResponse
 
 
 class _AsyncContext:
@@ -650,7 +651,8 @@ def test_submission_persists_pr_provenance_before_kubernetes_create(monkeypatch,
     assert persisted["fjob_spec"]["env"] == created_body["spec"]["env"]
 
 
-def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl):
+@pytest.mark.parametrize("requested_gpu_type", [None, "amd", "mi355x"])
+def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_default_job_ttl, requested_gpu_type):
     sha = "e" * 40
     repository = "openshift-psap/forge"
     persisted = []
@@ -708,13 +710,24 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
             "tests.rhaiis.warmup": False,
             "workloads.custom.max_seconds": 45,
         },
-        gpu_type=None,
+        gpu_type="mi355x" if requested_gpu_type is not None else None,
     )
     async def get_schema(_project):
         return SimpleNamespace(modes=[SimpleNamespace(
             id="cpt", kind="matrix", pipelines=[schema_pipeline]
         )])
     monkeypatch.setattr(fournos_api.project_ui_schema, "get_schema", get_schema)
+    if requested_gpu_type is not None:
+        hearth = MagicMock()
+        hearth.get_cluster.return_value = HearthClusterResponse(
+            name="mi355x",
+            kubeconfig_secret="ref",
+            hardware={"gpus": [{
+                "short_name": "amd", "model": "AMD Instinct MI355X", "vendor": "amd", "count": 8,
+            }]},
+        )
+        monkeypatch.setattr(fournos_api, "get_hearth_service", lambda: hearth)
+        monkeypatch.setattr(fournos_api.settings, "HEARTH_ENABLED", True)
 
     request = SubmitMatrixRequest(
         project="rhaiis",
@@ -745,6 +758,8 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
         engine="vllm",
         engine_version="vllm:test",
         configured_model_count=4,
+        verify_hearth_target=requested_gpu_type is not None,
+        gpu_type=requested_gpu_type or "",
         schedule="0 2 * * *",
         pull_sha=sha,
         pull_request=PullRequestSelection(
@@ -768,6 +783,9 @@ def test_matrix_recurring_submission_preserves_pr_provenance(monkeypatch, use_de
 
     assert response["status"] == "ok"
     assert len(created) == len(persisted) == 3
+    if requested_gpu_type is not None:
+        hearth.get_cluster.assert_called_once_with("mi355x")
+        assert all(body["spec"]["hardware"]["gpuType"] == "amd" for body in created)
     assert all(body["spec"]["ttl"] == "12h" for body in created)
     assert [row["namespace"] for row in persisted] == [body["metadata"]["namespace"] for body in created]
     assert all("priority" not in body["spec"] for body in created)
@@ -1276,3 +1294,50 @@ async def test_archived_namespace_survives_config_changes_and_missing_watch_meta
         assert "namespace" not in legacy["job"]["metadata"]
     finally:
         await engine.dispose()
+
+
+@pytest.mark.parametrize(("gpu_type", "gpu_count", "error"), [
+    ("h200", 8, None),
+    ("", 1, None),
+    ("amd", 1, 409),
+    ("h200", 17, 409),
+    ("h200", 0, 400),
+])
+def test_llm_d_submission_checks_the_selected_hearth_gpu_reservation(
+    monkeypatch, gpu_type, gpu_count, error,
+):
+    hearth = MagicMock()
+    hearth.get_cluster.return_value = HearthClusterResponse(
+        name="janus", kubeconfig_secret="ref",
+        hardware={"gpus": [{
+            "short_name": "h200", "model": "NVIDIA-H200", "vendor": "nvidia", "count": 16,
+        }]},
+    )
+    fetch_cluster = hearth.get_cluster
+    monkeypatch.setattr(fournos_api, "get_hearth_service", lambda: hearth)
+    monkeypatch.setattr(fournos_api.settings, "HEARTH_ENABLED", True)
+    monkeypatch.setattr(fournos_api, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(fournos_api.db_svc, "upsert_job", AsyncMock())
+    create = MagicMock(side_effect=lambda body: body)
+    monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create)
+    req = SubmitJobRequest(
+        project="llm_d", cluster="janus", args=["cluster_janus"], gpu_type=gpu_type,
+        gpu_count=gpu_count, verify_hearth_target=bool(gpu_type),
+    )
+    user = {"username": "test", "role": "user"}
+
+    if error:
+        with pytest.raises(HTTPException) as rejected:
+            asyncio.run(fournos_api.submit_job(req, user=user))
+        assert rejected.value.status_code == error
+        create.assert_not_called()
+    else:
+        asyncio.run(fournos_api.submit_job(req, user=user))
+        spec = create.call_args.args[0]["spec"]
+        assert spec["cluster"] == "janus"
+        assert spec["executionEngine"]["forge"]["args"] == ["cluster_janus"]
+        if gpu_type:
+            assert spec["hardware"] == {"gpuType": gpu_type, "gpuCount": gpu_count}
+        else:
+            assert "hardware" not in spec
+            fetch_cluster.assert_not_called()
