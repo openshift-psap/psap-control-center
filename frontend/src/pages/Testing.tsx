@@ -1927,7 +1927,9 @@ export default function Testing() {
   const [historyTags, setHistoryTags] = useState(initialHistory.tags.join(', '))
   const [historyPerPage, setHistoryPerPage] = useState(initialHistory.per_page)
   const authenticated = isAuthenticated()
-  const { data: historyFilterOptions } = useHistoryFilterOptions(activeTab === 'history')
+  const { data: historyFilterOptions } = useHistoryFilterOptions(
+    activeTab === 'history' || (activeTab === 'live' && authenticated)
+  )
   // History-only date + local time-of-day range filter. Empty historyDate
   // means "no time filter" — from/to only matter once a date is picked.
   const [historyDate, setHistoryDate] = useState(initialHistory.history_date)
@@ -2280,7 +2282,8 @@ export default function Testing() {
     status: filterStatus || undefined,
     requester_scope: requesterScope,
     q: activeTab === 'history' ? debouncedTextFilters.query || undefined : undefined,
-    identity: activeTab === 'history' && authenticated ? debouncedTextFilters.identity || undefined : undefined,
+    identity: (activeTab === 'live' || activeTab === 'history') && authenticated
+      ? debouncedTextFilters.identity || undefined : undefined,
     failure_outcome: activeTab === 'history' ? historyFailure || undefined : undefined,
     repository: activeTab === 'history' ? debouncedTextFilters.repository || undefined : undefined,
     pr_number: activeTab === 'history' ? historyViewState.pr_number ?? undefined : undefined,
@@ -2438,6 +2441,17 @@ export default function Testing() {
               ))}
             </div>
           )}
+          {authenticated && (
+            <EditableCombobox
+              value={historyIdentity}
+              maxLength={255}
+              onChange={(value) => { setHistoryIdentity(value); setPage(1) }}
+              options={historyFilterOptions?.identities || []}
+              placeholder="Filter by user"
+              ariaLabel="Filter by user"
+              className="w-52"
+            />
+          )}
           <SearchableSelect
             value={filterCluster}
             onChange={(v) => { setFilterCluster(v); setPage(1) }}
@@ -2502,16 +2516,6 @@ export default function Testing() {
                 Filter list
               </summary>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {authenticated && (
-                  <EditableCombobox
-                    value={historyIdentity}
-                    maxLength={255}
-                    onChange={(value) => { setHistoryIdentity(value); setPage(1) }}
-                    options={historyFilterOptions?.identities || []}
-                    placeholder="Owner or requester"
-                    ariaLabel="Owner or requester"
-                  />
-                )}
                 <select
                   value={historyFailure}
                   onChange={(e) => { setHistoryFailure(e.target.value); setPage(1) }}
@@ -2591,12 +2595,23 @@ export default function Testing() {
             </details>
           )}
           {(
-            (activeTab === 'live' && (filterProject || filterCluster || filterStatus || requesterScope === 'mine')) ||
-            (activeTab === 'history' && (filterProject || filterCluster || filterStatus || historyDate || requesterScope === 'mine' || historyQuery || historyIdentity || historyFailure || historyRepository || historyPrNumber || historySourceSha || historyForge || historyWorkItemProvider || historyWorkItemKey || historyTags))
+            (activeTab === 'live' && (
+              filterProject || filterCluster || filterStatus || requesterScope === 'mine' || historyIdentity
+            )) ||
+            (activeTab === 'history' && (
+              filterProject || filterCluster || filterStatus || historyDate || requesterScope === 'mine' ||
+              historyQuery || historyIdentity || historyFailure || historyRepository || historyPrNumber ||
+              historySourceSha || historyForge || historyWorkItemProvider || historyWorkItemKey || historyTags
+            ))
           ) && (
             <button
               onClick={activeTab === 'history' ? clearHistoryFilters : () => {
-                setFilterProject(''); setFilterCluster(''); setFilterStatus(''); setRequesterScope('all'); setPage(1)
+                setFilterProject('')
+                setFilterCluster('')
+                setFilterStatus('')
+                setRequesterScope('all')
+                setHistoryIdentity('')
+                setPage(1)
               }}
               className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-gray-600"
               title="Clear filters"

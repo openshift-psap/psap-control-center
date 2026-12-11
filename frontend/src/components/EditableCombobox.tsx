@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ChevronUpDownIcon, XMarkIcon } from '@heroicons/react/20/solid'
+import { ChevronUpDownIcon, MagnifyingGlassIcon, XMarkIcon } from '@heroicons/react/20/solid'
 import clsx from 'clsx'
 
 /** Editable filter input with suggestions from durable History data.
@@ -71,6 +71,7 @@ export default function EditableCombobox({
   return (
     <div ref={containerRef} className={clsx('relative', className)}>
       <div className="relative">
+        <MagnifyingGlassIcon className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
         <input
           ref={inputRef}
           type="text"
@@ -92,7 +93,7 @@ export default function EditableCombobox({
           aria-expanded={open}
           aria-autocomplete="list"
           autoComplete="off"
-          className="w-full rounded-md border-gray-300 pr-8 text-sm shadow-sm focus:border-indigo-500 focus:ring-indigo-500"
+          className="w-full rounded-md border border-gray-300 bg-white py-1.5 pl-8 pr-8 text-sm shadow-sm focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500"
         />
         {value ? (
           <button
