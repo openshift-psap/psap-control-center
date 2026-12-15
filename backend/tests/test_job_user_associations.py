@@ -150,6 +150,40 @@ async def test_live_history_detail_and_secondary_views_resolve_names(sessions, m
         assert all(row["user_association"] is None for row in public.json()["jobs"])
 
 
+@pytest.mark.asyncio
+async def test_live_user_filter_searches_identity_fields_before_pagination(sessions, monkeypatch):
+    jobs = [
+        {"metadata": {"name": "unmatched"}, "spec": {"owner": "unrelated"}},
+        {"metadata": {"name": "owner-match"}, "spec": {"owner": "BuildOwner"}},
+        {"metadata": {"name": "name-match", "annotations": {
+            fournos.REQUESTER_NAME_ANNOTATION: "Alice Smith",
+        }}},
+        {"metadata": {"name": "email-match", "annotations": {
+            fournos.REQUESTER_EMAIL_ANNOTATION: "runner@example.org",
+        }}},
+    ]
+    monkeypatch.setattr(fournos, "_get_live_jobs", AsyncMock(return_value=jobs))
+    app = FastAPI()
+    app.include_router(fournos.router)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
+        response = await client.get("/fournos/runs", params={"tab": "live", "identity": "Smith"})
+        assert response.status_code == 401
+
+        client.cookies.set(COOKIE_NAME, create_session_token(VIEWER["username"], "user", subject=VIEWER["subject"]))
+        for identity, expected_names, total in [
+            ("  ILDoW ", ["owner-match"], 1),
+            ("LiCe Sm", ["name-match"], 1),
+            ("NER@EXAMPLE", ["email-match"], 1),
+            ("Smith Alice", [], 0),
+            ("   ", ["unmatched"], 4),
+        ]:
+            response = await client.get("/fournos/runs", params={"tab": "live", "identity": identity, "per_page": 1})
+            assert response.status_code == 200, response.text
+            result = response.json()
+            assert [job["name"] for job in result["jobs"]] == expected_names, identity
+            assert result["total"] == total, identity
+
+
 def test_cpt_owner_labels_use_same_sso_name_without_changing_source():
     directory = AccountDirectory([connection()], {VIEWER["subject"]: "Alice SSO Fullname"})
     jobs = [SimpleNamespace(name="job", owner="different-handle", cpt_run_id="run", status="Succeeded",
