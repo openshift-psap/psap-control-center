@@ -17,7 +17,7 @@ const archived = {
 describe('History table', () => {
   afterEach(() => { clearSession(); vi.restoreAllMocks() })
 
-  it('shows the saved advanced filters and uses their values for the History request', async () => {
+  it('shows the saved user and advanced filters and uses their values for the History request', async () => {
     setSession({ username: 'viewer', role: 'user' })
     const state: HistoryViewState = {
       query: '', project: '', cluster: '', status: '', requester_scope: 'all', identity: 'Example Owner',
@@ -40,8 +40,8 @@ describe('History table', () => {
     </MemoryRouter></QueryClientProvider>
     const { rerender } = render(page())
 
+    await waitFor(() => expect(screen.getByRole('combobox', { name: 'Filter by user' })).toHaveValue(state.identity))
     fireEvent.click(screen.getByText('Filter list'))
-    await waitFor(() => expect(screen.getByLabelText('Owner or requester')).toHaveValue(state.identity))
     for (const [label, value] of [
       ['Failure outcome', 'failed'], ['Source repository', 'example/repo'], ['Pull request number', '17'],
       ['Source commit SHA', 'abcd1234'], ['Forge version or image digest', 'v1.2.3'],
@@ -56,7 +56,7 @@ describe('History table', () => {
     fireEvent.click(screen.getByRole('link', { name: 'Jobs sidebar link' }))
     fireEvent.click(screen.getByRole('tab', { name: 'History' }))
     await waitFor(() => expect(screen.getByLabelText('Source repository')).toHaveValue(state.repository))
-    expect(screen.getByLabelText('Owner or requester')).toHaveValue(state.identity)
+    expect(screen.getByRole('combobox', { name: 'Filter by user' })).toHaveValue(state.identity)
 
     // Sign-out before the debounce expires must discard the first account's unsaved edit.
     fireEvent.change(screen.getByRole('searchbox', { name: 'Search run history' }), { target: { value: 'first-user-only' } })
@@ -68,7 +68,7 @@ describe('History table', () => {
     setSession({ username: 'another-user', role: 'user' })
     rerender(page())
     await waitFor(() => expect(screen.getByLabelText('Source repository')).toHaveValue(otherState.repository))
-    expect(screen.getByLabelText('Owner or requester')).toHaveValue(otherState.identity)
+    expect(screen.getByRole('combobox', { name: 'Filter by user' })).toHaveValue(otherState.identity)
     fireEvent.click(screen.getByRole('tab', { name: 'Live' }))
     expect(save).not.toHaveBeenCalled()
   })

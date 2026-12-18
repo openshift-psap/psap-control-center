@@ -328,6 +328,19 @@ def _live_job_requester_subject(job: dict) -> str:
     return str(annotations.get(REQUESTER_SUBJECT_ANNOTATION, ""))
 
 
+def _live_job_matches_identity(job: dict, identity: str) -> bool:
+    term = identity.strip().casefold()
+    if not term:
+        return True
+    annotations = job.get("metadata", {}).get("annotations", {}) or {}
+    values = (
+        job.get("spec", {}).get("owner", ""),
+        annotations.get(REQUESTER_NAME_ANNOTATION, ""),
+        annotations.get(REQUESTER_EMAIL_ANNOTATION, ""),
+    )
+    return any(term in str(value or "").casefold() for value in values)
+
+
 def _live_user_association(job: dict, directory: AccountDirectory, viewer: dict):
     annotations = job.get("metadata", {}).get("annotations", {}) or {}
     return directory.association(
@@ -882,6 +895,8 @@ async def list_jobs(
                 if directory.matches(requester_subject, job.get("spec", {}).get("owner", ""),
                                      _live_job_requester_subject(job))
             ]
+        if identity:
+            jobs = [job for job in jobs if _live_job_matches_identity(job, identity)]
         if project:
             jobs = [
                 j for j in jobs

@@ -93,6 +93,7 @@ def test_authenticated_identity_query_is_separate(monkeypatch):
     where_sql = _where_sql(statement)
 
     assert "to_tsvector" in where_sql
+    assert "plainto_tsquery" in where_sql
     assert "requester_email" in where_sql
     assert "requester_name" in where_sql
     assert "owner" in where_sql

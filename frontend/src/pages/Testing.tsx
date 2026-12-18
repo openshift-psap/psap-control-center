@@ -1955,6 +1955,7 @@ export default function Testing() {
   const [requesterScope, setRequesterScope] = useState<'all' | 'mine'>(initialHistory.requester_scope)
   const [historyQuery, setHistoryQuery] = useState(initialHistory.query)
   const [historyIdentity, setHistoryIdentity] = useState(initialHistory.identity)
+  const userFilter = activeTab === 'live' ? searchParams.get('identity') ?? '' : historyIdentity
   const [historyFailure, setHistoryFailure] = useState(initialHistory.failure_outcome)
   const [historyRepository, setHistoryRepository] = useState(initialHistory.repository)
   const [historyPrNumber, setHistoryPrNumber] = useState(initialHistory.pr_number ? String(initialHistory.pr_number) : '')
@@ -1965,7 +1966,9 @@ export default function Testing() {
   const [historyTags, setHistoryTags] = useState(initialHistory.tags.join(', '))
   const [historyPerPage, setHistoryPerPage] = useState(initialHistory.per_page)
   const authenticated = isAuthenticated()
-  const { data: historyFilterOptions } = useHistoryFilterOptions(activeTab === 'history')
+  const { data: historyFilterOptions } = useHistoryFilterOptions(
+    activeTab === 'history' || (activeTab === 'live' && authenticated)
+  )
   // History-only date + local time-of-day range filter. Empty historyDate
   // means "no time filter" — from/to only matter once a date is picked.
   const [historyDate, setHistoryDate] = useState(initialHistory.history_date)
@@ -2000,7 +2003,7 @@ export default function Testing() {
   const suppressPreferenceSaveRef = useRef(false)
   const [debouncedTextFilters, setDebouncedTextFilters] = useState({
     query: initialHistory.query,
-    identity: initialHistory.identity,
+    identity: initialHistory.identity.trim(),
     repository: initialHistory.repository,
     sourceSha: initialHistory.source_sha,
     forge: initialHistory.forge,
@@ -2060,7 +2063,7 @@ export default function Testing() {
     setHistoryPerPage(state.per_page)
     setDebouncedTextFilters({
       query: state.query,
-      identity: state.identity,
+      identity: state.identity.trim(),
       repository: state.repository,
       sourceSha: state.source_sha,
       forge: state.forge,
@@ -2096,7 +2099,7 @@ export default function Testing() {
     const timeout = window.setTimeout(() => {
       setDebouncedTextFilters({
         query: historyQuery.trim(),
-        identity: historyIdentity.trim(),
+        identity: userFilter.trim(),
         repository: historyRepository.trim(),
         sourceSha: historySourceSha.trim(),
         forge: historyForge.trim(),
@@ -2104,7 +2107,7 @@ export default function Testing() {
       })
     }, 300)
     return () => window.clearTimeout(timeout)
-  }, [historyQuery, historyIdentity, historyRepository, historySourceSha, historyForge, historyViewState.tags])
+  }, [historyQuery, userFilter, historyRepository, historySourceSha, historyForge, historyViewState.tags])
 
   useEffect(() => {
     if (activeTab !== 'history' && authenticated) setPreferenceApplied(false)
@@ -2194,7 +2197,9 @@ export default function Testing() {
     setWhen('cluster', historyViewState.cluster)
     setWhen('status', historyViewState.status)
     setWhen('scope', historyViewState.requester_scope, historyViewState.requester_scope === 'mine')
-    setWhen('identity', historyViewState.identity, authenticated && Boolean(historyViewState.identity))
+    setWhen('identity', historyViewState.identity, authenticated && (
+      Boolean(historyViewState.identity) || searchParams.has('identity')
+    ))
     setWhen('failure', historyViewState.failure_outcome)
     setWhen('repository', historyViewState.repository)
     setWhen('pr', String(historyViewState.pr_number || ''), historyViewState.pr_number !== null)
@@ -2318,7 +2323,8 @@ export default function Testing() {
     status: filterStatus || undefined,
     requester_scope: requesterScope,
     q: activeTab === 'history' ? debouncedTextFilters.query || undefined : undefined,
-    identity: activeTab === 'history' && authenticated ? debouncedTextFilters.identity || undefined : undefined,
+    identity: (activeTab === 'live' || activeTab === 'history') && authenticated
+      ? debouncedTextFilters.identity || undefined : undefined,
     failure_outcome: activeTab === 'history' ? historyFailure || undefined : undefined,
     repository: activeTab === 'history' ? debouncedTextFilters.repository || undefined : undefined,
     pr_number: activeTab === 'history' ? historyViewState.pr_number ?? undefined : undefined,
@@ -2345,6 +2351,19 @@ export default function Testing() {
     next.delete('page')
     next.delete('report')
     setSearchParams(next)
+    setPage(1)
+  }
+
+  const changeUserFilter = (value: string) => {
+    if (activeTab === 'live') {
+      const next = new URLSearchParams(searchParams)
+      // An explicit empty value keeps a saved History filter from undoing Clear.
+      next.set('identity', value)
+      next.delete('page')
+      setSearchParams(next, { replace: true })
+    } else {
+      setHistoryIdentity(value)
+    }
     setPage(1)
   }
 
@@ -2476,6 +2495,17 @@ export default function Testing() {
               ))}
             </div>
           )}
+          {authenticated && (
+            <EditableCombobox
+              value={userFilter}
+              maxLength={255}
+              onChange={changeUserFilter}
+              options={historyFilterOptions?.identities || []}
+              placeholder="Filter by user"
+              ariaLabel="Filter by user"
+              className="w-52"
+            />
+          )}
           <SearchableSelect
             value={filterCluster}
             onChange={(v) => { setFilterCluster(v); setPage(1) }}
@@ -2540,16 +2570,6 @@ export default function Testing() {
                 Filter list
               </summary>
               <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                {authenticated && (
-                  <EditableCombobox
-                    value={historyIdentity}
-                    maxLength={255}
-                    onChange={(value) => { setHistoryIdentity(value); setPage(1) }}
-                    options={historyFilterOptions?.identities || []}
-                    placeholder="Owner or requester"
-                    ariaLabel="Owner or requester"
-                  />
-                )}
                 <select
                   value={historyFailure}
                   onChange={(e) => { setHistoryFailure(e.target.value); setPage(1) }}
@@ -2629,12 +2649,23 @@ export default function Testing() {
             </details>
           )}
           {(
-            (activeTab === 'live' && (filterProject || filterCluster || filterStatus || requesterScope === 'mine')) ||
-            (activeTab === 'history' && (filterProject || filterCluster || filterStatus || historyDate || requesterScope === 'mine' || historyQuery || historyIdentity || historyFailure || historyRepository || historyPrNumber || historySourceSha || historyForge || historyWorkItemProvider || historyWorkItemKey || historyTags))
+            (activeTab === 'live' && (
+              filterProject || filterCluster || filterStatus || requesterScope === 'mine' || (authenticated && userFilter)
+            )) ||
+            (activeTab === 'history' && (
+              filterProject || filterCluster || filterStatus || historyDate || requesterScope === 'mine' ||
+              historyQuery || historyIdentity || historyFailure || historyRepository || historyPrNumber ||
+              historySourceSha || historyForge || historyWorkItemProvider || historyWorkItemKey || historyTags
+            ))
           ) && (
             <button
               onClick={activeTab === 'history' ? clearHistoryFilters : () => {
-                setFilterProject(''); setFilterCluster(''); setFilterStatus(''); setRequesterScope('all'); setPage(1)
+                setFilterProject('')
+                setFilterCluster('')
+                setFilterStatus('')
+                setRequesterScope('all')
+                if (authenticated && userFilter) changeUserFilter('')
+                else setPage(1)
               }}
               className="inline-flex items-center gap-1 text-xs font-medium text-gray-400 hover:text-gray-600"
               title="Clear filters"
