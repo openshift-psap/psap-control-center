@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.10.1](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.10.0...psap-control-center-v1.10.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **fournos:** handle mixed GPU clusters in RHAIIS CPT ([81d654d](https://github.com/openshift-psap/psap-control-center/commit/81d654d361e979d45d24d082172e24ea8bf3bd75))
+* **fournos:** select llm-d GPU reservations from Hearth ([b2a6f41](https://github.com/openshift-psap/psap-control-center/commit/b2a6f41aafd3dbaa3deb0ddde4e096ba85753ea7))
+* **fournos:** use Hearth GPU short names for RHAIIS submissions ([7cec748](https://github.com/openshift-psap/psap-control-center/commit/7cec748254943d2452157422ade49e8aa38fdee2))
+* point ConfigIQ links at live dev and production sites ([565502a](https://github.com/openshift-psap/psap-control-center/commit/565502a076f335c358f1072b922771f04c2a9f7a))
+* point ConfigIQ links at live dev and production sites ([24b45b2](https://github.com/openshift-psap/psap-control-center/commit/24b45b2264d9ec2e108722227740f46e01fb6500))
+
 ## [1.10.0](https://github.com/openshift-psap/psap-control-center/compare/psap-control-center-v1.9.0...psap-control-center-v1.10.0) (2026-12-03)
 
 
