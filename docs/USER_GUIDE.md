@@ -201,6 +201,12 @@ on the connected management cluster. Read-only views are available without
 signing in; submission and scheduling require a signed-in account, while
 destructive actions require an administrator.
 
+Sign in to **Filter by user** on Live or History. The filter searches job owners,
+requester names, and requester emails. Live accepts partial text within one field,
+such as `Ali` for `Alice Smith`. History matches whole search terms in any order,
+so `Smith Alice` can find the same name. The selected filter follows you between
+the Live and History tabs and survives a reload of Live.
+
 ### Live Jobs
 
 The **Live Jobs** tab shows active `FournosJob` resources, newest first. Filter
