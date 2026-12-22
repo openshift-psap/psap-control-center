@@ -5,6 +5,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from kubernetes.client.rest import ApiException
+from urllib3.exceptions import MaxRetryError, SSLError
 
 from app.api import fournos
 from app.core.auth import COOKIE_NAME, create_session_token
@@ -22,7 +23,10 @@ def csv(name, version, phase="Succeeded", *, reason=None):
 
 @pytest.fixture
 def target(monkeypatch):
-    synthetic_kubeconfig = base64.b64encode(b"contexts: [{name: fixture}]").decode()
+    synthetic_kubeconfig = base64.b64encode(
+        b"contexts: [{name: fixture}]\n"
+        b"clusters: [{name: test, cluster: {server: 'https://api.example.test', insecure-skip-tls-verify: true}}]"
+    ).decode()
     secret = Mock(return_value={"data": {"kubeconfig": synthetic_kubeconfig}})
     connection = Mock()
     create_client = Mock(return_value=connection)
@@ -59,6 +63,7 @@ def test_installed_rhoai_endpoint_uses_workload_kubeconfig_and_requires_authenti
     assert response.json()["version"] == "3.5.4"
     secret.assert_called_once_with("kubeconfig-atlas", settings.TARGET_CLUSTER_SECRETS_NAMESPACE)
     assert create_client.call_args.args[0]["current-context"] == "fixture"
+    assert create_client.call_args.args[0]["clusters"][0]["cluster"] == {"server": "https://api.example.test"}
     list_csvs.assert_called_once_with(
         group="operators.coreos.com", version="v1alpha1", namespace="redhat-ods-operator",
         plural="clusterserviceversions", _request_timeout=(4, 8),
@@ -92,3 +97,11 @@ def test_insufficient_access_is_unavailable_and_closes_client(target):
     assert result.state == "unavailable"
     assert result.message == "The workload kubeconfig cannot read installed operators."
     connection.close.assert_called_once()
+
+
+def test_untrusted_workload_certificate_reports_unavailable(target):
+    secret, _, _, list_csvs = target
+    list_csvs.side_effect = MaxRetryError(None, "/", SSLError("certificate verify failed"))
+    result = llm_d_cluster.get_installed_rhoai("atlas", secret)
+    assert result.state == "unavailable"
+    assert result.message == "Could not verify the workload API certificate."
