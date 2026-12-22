@@ -79,7 +79,6 @@ def _ensure_loaded() -> None:
             return
 
         timeout = settings.FOURNOS_K8S_TIMEOUT
-        configuration.verify_ssl = False
         configuration.connect_timeout = timeout
         configuration.read_timeout = timeout
         _api_client = client.ApiClient(configuration=configuration)

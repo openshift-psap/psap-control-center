@@ -1,15 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeftIcon, ArrowPathIcon, ClockIcon, PlayIcon } from '@heroicons/react/24/outline'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { ArrowDownIcon, ArrowLeftIcon, ArrowPathIcon, ArrowUpIcon, ClockIcon, PlayIcon } from '@heroicons/react/24/outline'
 import clsx from 'clsx'
 import { Link } from 'react-router-dom'
 import { createPortal } from 'react-dom'
 import ReviewRow, { ReviewSection } from './ReviewRow'
 import YamlPreview from './YamlPreview'
+import OptionDescriptions from './OptionDescriptions'
+import LlmDEppTuning from './LlmDEppTuning'
 import { getProjectSubmitAdapter, type ProjectSubmitBasics } from './rhaiis/rhaiisSubmitAdapter'
 import { normalizeClusterName } from '../utils/cptClusterOptions'
-import { useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
+import { useLlmDDeploymentCatalog, useSubmitJob, useSubmitMatrix } from '../hooks/useFournos'
 import { buildMatrixJobPreviews, buildSingleJobPreview, mergeMatrixConfigOverrides, toYamlPreview } from '../utils/fournosJobPreview'
+import { getForgeProjectUiSettings } from '../projects/forge'
 import { getMatrixWorkloadOptions } from '../utils/matrixWorkloads'
+import { CUSTOM_LLM_D_MODEL, llmDFormState, type LlmDCatalog } from '../utils/llmDFormState'
+import { llmDExperimentOverrides } from '../utils/llmDSubmission'
 import type { JobScheduling, ProjectUiSchema, PullRequestSelection, RunGroupReference, SubmitMatrixResponse, UiField, UiMode, UiOption, UiPipeline, UiQuickPreset, UiVisibleIf, WorkItemReference } from '../types'
 
 // ─── Generic, schema-driven submit form ────────────────────────────────
@@ -169,6 +174,8 @@ function rawOptionValue(field: UiField, value: unknown): unknown {
 export default function DynamicSubmitForm({
   project,
   schema,
+  previewNamespace,
+  previewTtl,
   basics,
   step,
   onBack,
@@ -185,6 +192,8 @@ export default function DynamicSubmitForm({
 }: {
   project: string
   schema: ProjectUiSchema
+  previewNamespace?: string | null
+  previewTtl?: string | null
   basics: SubmitBasics
   /** Which shared wizard step is active; this component only renders for 2 and 3. */
   step: number
@@ -220,11 +229,26 @@ export default function DynamicSubmitForm({
   )
   const isMatrix = activeMode?.kind === 'matrix'
   const projectAdapter = useMemo(() => getProjectSubmitAdapter(project), [project])
-  const preserveOverrideTypes = projectAdapter?.preserveOverrideTypes === true
+  const preserveOverrideTypes = schema.typed_overrides === true || projectAdapter?.preserveOverrideTypes === true
+  const fieldId = useId()
 
   const [values, setValues] = useState<Record<string, unknown>>({})
   const [quickPresetKey, setQuickPresetKey] = useState('')
   const activeFields = useMemo(() => (activeMode ? fieldsOf(activeMode) : []), [activeMode])
+  const llmDExperiment = project === 'llm_d' && schema.defaults?.llm_d_experiment_form === true
+  const llmDCatalog = llmDExperiment ? schema.defaults?.llm_d_catalog as LlmDCatalog | undefined : undefined
+  const llmDRevision = !llmDCatalog ? '' : basics.useLatestMain
+    ? (llmDCatalog.ref && llmDCatalog.ref !== 'main' ? 'main' : '')
+    : (basics.pullRequest?.requested_sha || basics.pullSha).trim()
+  const llmDBuild = useLlmDDeploymentCatalog(llmDRevision)
+  const buildCatalog = llmDBuild.catalog ?? llmDCatalog
+  const llmDState = useMemo(
+    () => llmDExperiment ? llmDFormState(values, basics.pipeline, activeFields, buildCatalog) : null,
+    [llmDExperiment, values, basics.pipeline, activeFields, buildCatalog],
+  )
+  const formValues = llmDState?.values ?? values
+  const llmDConfig = llmDState ? llmDExperimentOverrides(formValues, basics.pipeline, llmDState) : null
+  const llmDError = llmDState?.error || llmDConfig?.error
   const modelField = activeFields.find((field) => field.key === 'model')
   const workloadField = activeFields.find((field) => field.key === 'workload')
   const engineField = activeFields.find((field) => field.key === 'engine')
@@ -317,12 +341,32 @@ export default function DynamicSubmitForm({
     onRhaiisCptModeChange?.(isRhaiisCpt)
   }, [isRhaiisCpt, onRhaiisCptModeChange])
 
+  useEffect(() => {
+    if (!llmDState || llmDBuild.checking || llmDBuild.unavailable) return
+    const updates: Record<string, unknown> = {}
+    for (const key of ['llm_d_epp', 'llm_d_epp_file']) {
+      if (values[key] && !formValues[key]) updates[key] = ''
+    }
+    for (const key of ['deployment_profiles', 'additional_presets']) {
+      const current = values[key]
+      const allowed = formValues[key]
+      if (Array.isArray(current) && Array.isArray(allowed) && current.length !== allowed.length) {
+        updates[key] = allowed
+      }
+    }
+    if (Object.keys(updates).length) setValues((previous) => ({ ...previous, ...updates }))
+  }, [llmDState, values, formValues, llmDBuild.checking, llmDBuild.unavailable])
+
   const setFieldValue = (key: string, value: unknown) => {
     setValues((prev) => ({ ...prev, [key]: value }))
   }
 
   const handleFieldChange = (field: UiField, value: unknown) => {
-    setFieldValue(field.key, value)
+    if (llmDExperiment && ['model', 'llm_d_model_id', 'llm_d_run_kind', 'release_recipe', 'additional_presets'].includes(field.key)) {
+      setValues((previous) => ({ ...previous, [field.key]: value, llm_d_epp_peak: '' }))
+    } else {
+      setFieldValue(field.key, value)
+    }
     if (projectAdapter) {
       const result = projectAdapter.handleFieldChange({
         field,
@@ -406,18 +450,22 @@ export default function DynamicSubmitForm({
     projectAdapter?.appendBasicsArgs(args, basics)
 
     for (const field of fieldsOf(activeMode)) {
-      if (!isFieldVisible(field, values)) continue
-      const value = values[field.key]
+      if (!isFieldVisible(field, formValues)) continue
+      const value = formValues[field.key]
 
       if (projectAdapter?.skipField(field)) continue
+      // Topology controls configure a Forge template instead of appending preset arguments.
+      if (llmDExperiment && ['llm_d_run_kind', 'llm_d_topology', 'llm_d_epp'].includes(field.key)) continue
+      if (llmDExperiment && field.key === 'model' && value === CUSTOM_LLM_D_MODEL) continue
 
       if (field.maps_to) {
         if (value === undefined || value === '' || value === null) continue
-        const key = resolveMapsTo(field.maps_to, values)
+        if (llmDExperiment && (Array.isArray(value) ? value.length === 0 : typeof value === 'string' && !value.trim())) continue
+        const key = resolveMapsTo(field.maps_to, formValues)
         if (!key) continue
         const rawValue = field.type === 'multiselect' && Array.isArray(value)
           ? value.map((item) => rawOptionValue(field, item))
-          : rawOptionValue(field, value)
+          : rawOptionValue(field, llmDExperiment && typeof value === 'string' ? value.trim() : value)
         overrides[key] = preserveOverrideTypes ? rawValue : stringifyValue(rawValue)
       } else if (field.type === 'select' || field.type === 'radio') {
         if (typeof value === 'string' && value) args.push(value)
@@ -434,6 +482,9 @@ export default function DynamicSubmitForm({
       overrides,
     })
 
+    if (llmDConfig) {
+      return { args: [...new Set(args)], overrides: { ...overrides, ...llmDConfig.overrides } }
+    }
     return { args, overrides }
   }
 
@@ -533,17 +584,19 @@ export default function DynamicSubmitForm({
 
   if (!singlePage && step !== 2 && step !== 3) return null
 
-  const buildSourceValid = !projectAdapter?.requiresBuildSource || basics.useLatestMain || !!basics.pullSha.trim()
+  const { requiresBuildSource, buildSourceLabel } = getForgeProjectUiSettings(project)
+  const buildSourceValid = !requiresBuildSource || basics.useLatestMain || !!basics.pullSha.trim()
   const requiredFieldsValid = activeFields
-    .filter((field) => field.required && isFieldVisible(field, values))
+    .filter((field) => field.required && isFieldVisible(field, formValues))
     .every((field) => {
-      const value = values[field.key]
+      const value = formValues[field.key]
       return field.type === 'multiselect'
         ? Array.isArray(value) && value.length > 0
         : value !== undefined && value !== null && value !== ''
     })
   const projectFieldsValid = projectAdapter?.validate(activeMode, values, derived) ?? true
-  const formValid = requiredFieldsValid && projectFieldsValid && gpuReservationValid
+  const formValid = requiredFieldsValid && projectFieldsValid && gpuReservationValid && !llmDError &&
+    !llmDBuild.checking && !llmDBuild.unavailable
   const canSubmit = isMatrix
     ? !submitMatrix.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid && !!selectedPipeline && matrixJobCount > 0 && matrixWorkloadExecutionCount > 0 && (!(selectedPipeline.clusters?.length) || selectedPipelineClusterSupported) && (!isRhaiisCpt || matrixClusterValid !== false)
     : !submitJob.isPending && !!basics.cluster.trim() && !!basics.owner.trim() && buildSourceValid && formValid
@@ -612,6 +665,8 @@ export default function DynamicSubmitForm({
       gpuCount: derived.gpuCount,
       args,
       configOverrides: overrides,
+      namespace: previewNamespace,
+      ttl: previewTtl,
       schedule: basics.scheduling.mode === 'recurring' ? basics.scheduling.scheduleUtc : '',
       scheduledStartTime: basics.scheduling.mode === 'defer' ? basics.scheduling.scheduledStartTimeUtc : null,
     }
@@ -848,13 +903,10 @@ export default function DynamicSubmitForm({
             </div>
           )}
 
-          {activeMode.sections.map((section) => (
-            <div key={section.id} className="rounded-lg border border-gray-200 p-4 space-y-4">
-              {section.label && (
-                <h3 className="text-sm font-semibold text-gray-900">
-                  {projectAdapter?.sectionLabel(section) || section.label}
-                </h3>
-              )}
+          {activeMode.sections.map((section) => {
+            if (llmDExperiment && !section.fields.some((field) => isFieldVisible(field, formValues))) return null
+            const title = projectAdapter?.sectionLabel(section) || section.label
+            const fieldGrid = (
               <div className="grid grid-cols-1 gap-x-6 gap-y-4 sm:grid-cols-2">
                 {section.fields.map((field) => {
                   const presentation = projectAdapter?.fieldPresentation(field, values, activeMode) || {
@@ -862,14 +914,33 @@ export default function DynamicSubmitForm({
                     label: field.label || field.key,
                     disabled: false,
                   }
-                  if (field.type === 'hidden' || presentation.hidden || !isFieldVisible(field, values)) return null
-                  const options = visibleOptions(field, values)
+                  if (field.type === 'hidden' || presentation.hidden || !isFieldVisible(field, formValues)) return null
+                  const options = llmDState?.fieldOptions[field.key] ?? visibleOptions(field, values)
                   const fieldOptions = !isMatrix && projectAdapter?.orderFieldOptions
                     ? projectAdapter.orderFieldOptions(field, options)
                     : options
+                  const installedDefault = llmDState && field.key === 'llm_d_epp' &&
+                    ['intelligentrouting', 'pd'].includes(String(formValues.llm_d_topology))
+                  const controlField = installedDefault ? {
+                    ...field,
+                    placeholder: 'Installed RHOAI default',
+                    placeholder_description: field.options.find((option) => option.value === 'rhoai')?.description,
+                  } : field
+                  const controlId = `${fieldId}-${field.key}`
+                  const describedOptions = controlField.placeholder_description ? [
+                    { value: '', label: controlField.placeholder, description: controlField.placeholder_description },
+                    ...fieldOptions,
+                  ] : fieldOptions
+                  const hasOptionDescriptions = describedOptions.some((option) => option.description)
+                  const describedBy = [
+                    field.help ? `${controlId}-help` : '',
+                    hasOptionDescriptions ? `${controlId}-options` : '',
+                  ].filter(Boolean).join(' ') || undefined
                   return (
                     <div key={field.key} className={clsx(field.type === 'textarea' ? 'sm:col-span-2' : '', field.key === 'model' || field.key === 'workload' ? 'sm:col-span-2' : '')}>
                       <label
+                        id={`${controlId}-label`}
+                        htmlFor={field.type === 'boolean' ? undefined : controlId}
                         className="block text-sm font-medium text-gray-700"
                         title={field.help || undefined}
                       >
@@ -877,8 +948,10 @@ export default function DynamicSubmitForm({
                         {field.required && <span className="text-red-500 ml-0.5">*</span>}
                       </label>
                       <FieldControl
-                        field={field}
-                        value={values[field.key]}
+                        id={controlId}
+                        describedBy={describedBy}
+                        field={controlField}
+                        value={formValues[field.key]}
                         onChange={(v) => handleFieldChange(field, v)}
                         options={fieldOptions}
                         disabled={presentation.disabled}
@@ -890,7 +963,42 @@ export default function DynamicSubmitForm({
                               : undefined
                         }
                       />
-                      {field.help && <p className="mt-1 text-xs text-gray-400">{field.help}</p>}
+                      {field.help && <p id={`${controlId}-help`} className="mt-1 text-xs text-gray-600">{field.help}</p>}
+                      {hasOptionDescriptions && (
+                        <OptionDescriptions
+                          id={`${controlId}-options`}
+                          label={presentation.label}
+                          options={describedOptions}
+                          value={formValues[field.key]}
+                        />
+                      )}
+                      {llmDState?.modelName && (
+                        field.key === 'release_recipe' || (field.key === 'model' && llmDState.modelName !==
+                          fieldOptions.find((option) => option.value === formValues.model)?.overrides['runtime.model_name'])
+                      ) && (
+                        <p className="mt-1 text-xs text-gray-500">Forge model: {llmDState.modelName}</p>
+                      )}
+                      {llmDState && field.key === 'llm_d_topology' &&
+                        formValues.llm_d_topology === 'inherit' && llmDState.deploymentNames.length > 0 && (
+                          <p className="mt-1 text-xs text-gray-500">
+                            Forge profiles: {llmDState.deploymentNames.join(', ')}
+                          </p>
+                        )}
+                      {llmDState && (field.key === 'llm_d_epp' || (
+                        field.key === 'llm_d_topology' && llmDState.requiresPeak && !formValues.llm_d_can_configure_epp
+                      )) && (
+                        <LlmDEppTuning
+                          values={formValues}
+                          defaults={llmDState.tuneWeights ? llmDState.eppWeights ?? {} : {}}
+                          topologies={llmDState.topologies}
+                          requiresPeak={llmDState.requiresPeak}
+                          modelPeak={llmDState.modelPeak}
+                          onChange={setFieldValue}
+                        />
+                      )}
+                      {llmDState && field.key === 'llm_d_epp' && llmDState.topologies.length > 1 && (
+                        <p className="mt-1 text-xs text-gray-500">Custom configs require profiles with the same topology.</p>
+                      )}
                       {projectAdapter?.renderFieldExtras({
                         field,
                         values,
@@ -908,8 +1016,22 @@ export default function DynamicSubmitForm({
                   setValues,
                 })}
               </div>
-            </div>
-          ))}
+            )
+            if (section.collapsed) {
+              return (
+                <details key={section.id} className="rounded-lg border border-gray-200 p-4">
+                  <summary className="cursor-pointer text-sm font-semibold text-gray-900">{title}</summary>
+                  <div className="mt-4">{fieldGrid}</div>
+                </details>
+              )
+            }
+            return (
+              <div key={section.id} className="rounded-lg border border-gray-200 p-4 space-y-4">
+                {title && <h3 className="text-sm font-semibold text-gray-900">{title}</h3>}
+                {fieldGrid}
+              </div>
+            )
+          })}
 
           {!isMatrix && projectAdapter?.renderAdditionalConfig({
             values,
@@ -925,8 +1047,22 @@ export default function DynamicSubmitForm({
                   {(submitJob.error || submitMatrix.error)?.message}
                 </div>
               )}
-              <YamlPreview yaml={buildYamlPreview()} title="FournosJob YAML Preview" defaultOpen={false} />
-              {!canSubmit && (
+              <YamlPreview yaml={buildYamlPreview()} title="FournosJob YAML Preview" defaultOpen={llmDExperiment} />
+              {llmDBuild.checking && <p role="status" className="text-sm text-gray-600">Checking deployment options in the selected Forge build…</p>}
+              {llmDBuild.unavailable && !llmDBuild.checking && (
+                <div role="alert" className="text-sm text-red-700">
+                  Deployment options could not be loaded. Check the Forge revision.
+                  {llmDBuild.retry && (
+                    <button type="button" onClick={llmDBuild.retry} className="ml-2 font-semibold underline">Retry</button>
+                  )}
+                </div>
+              )}
+              {llmDError && <p role="alert" className="text-sm text-red-700">{llmDError}</p>}
+              {!buildSourceValid ? (
+                <a href="#forge-build-source" className="text-sm font-medium text-orange-700 underline">
+                  Select a build source before submitting.
+                </a>
+              ) : !canSubmit && (
                 <p className="text-xs text-orange-600">Complete the required fields above before submitting.</p>
               )}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-gray-200 pt-4">
@@ -1002,11 +1138,11 @@ export default function DynamicSubmitForm({
                 {basics.owner && <ReviewRow label="Requested by" value={basics.owner} />}
                 <ReviewRow label="Priority" value={basics.priority || 'Cluster default (no priority class)'} />
                 {basics.exclusive && <ReviewRow label="Exclusive" value="Yes" />}
-                {projectAdapter?.requiresBuildSource && basics.useLatestMain && (
-                  <ReviewRow label={projectAdapter.buildSourceLabel} value="Latest main (un-pinned)" />
+                {basics.useLatestMain && (
+                  <ReviewRow label={buildSourceLabel} value="Latest main (un-pinned)" />
                 )}
                 {basics.pullSha && (
-                  <ReviewRow label={projectAdapter?.buildSourceLabel || 'Pull Request'} value={basics.prLabel} mono={!basics.prLabel || basics.prLabel === basics.pullSha} />
+                  <ReviewRow label={buildSourceLabel} value={basics.prLabel} mono={!basics.prLabel || basics.prLabel === basics.pullSha} />
                 )}
                 {basics.workItems.map((item) => (
                   <ReviewRow key={`${item.provider}-${item.key || item.url}`} label="Work item" value={item.key || item.url} />
@@ -1149,6 +1285,8 @@ export default function DynamicSubmitForm({
 // ─── Field controls ─────────────────────────────────────────────────────
 
 function FieldControl({
+  id,
+  describedBy,
   field,
   value,
   onChange,
@@ -1156,6 +1294,8 @@ function FieldControl({
   disabled = false,
   lockedOption,
 }: {
+  id?: string
+  describedBy?: string
   field: UiField
   value: unknown
   onChange: (value: unknown) => void
@@ -1172,6 +1312,8 @@ function FieldControl({
         <div className="mt-2">
           <label className="flex items-center gap-2 text-sm text-gray-700">
             <input
+              id={id}
+              aria-describedby={describedBy}
               type="checkbox"
               checked={!!value}
               onChange={(e) => onChange(e.target.checked)}
@@ -1186,6 +1328,8 @@ function FieldControl({
     case 'number':
       return (
         <input
+          id={id}
+          aria-describedby={describedBy}
           type="number"
           value={value === undefined || value === null ? '' : (value as number | string)}
           min={field.min ?? undefined}
@@ -1200,6 +1344,8 @@ function FieldControl({
     case 'textarea':
       return (
         <textarea
+          id={id}
+          aria-describedby={describedBy}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
@@ -1212,14 +1358,16 @@ function FieldControl({
     case 'select':
       return (
         <select
+          id={id}
+          aria-describedby={describedBy}
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}
           disabled={disabled}
           className="input mt-1"
         >
-          <option value="">{field.required ? 'Select...' : 'None'}</option>
+          <option value="">{field.placeholder || (field.required ? 'Select...' : 'None')}</option>
           {opts.map((opt) => (
-            <option key={opt.value} value={opt.value} title={formatOverridesTooltip(opt.overrides)}>
+            <option key={opt.value} value={opt.value} title={opt.description || formatOverridesTooltip(opt.overrides)}>
               {opt.label || opt.value}
             </option>
           ))}
@@ -1228,14 +1376,14 @@ function FieldControl({
 
     case 'radio':
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-2 flex flex-wrap gap-1.5" role="group" aria-labelledby={id ? `${id}-label` : undefined} aria-describedby={describedBy}>
           {opts.map((opt) => {
             const optionDisabled = disabled || (lockedOption !== undefined && opt.value !== lockedOption)
             return (
               <button
                 key={opt.value}
                 type="button"
-                title={formatOverridesTooltip(opt.overrides)}
+                title={opt.description || formatOverridesTooltip(opt.overrides)}
                 disabled={optionDisabled}
                 onClick={() => onChange(
                   lockedOption !== undefined
@@ -1262,30 +1410,55 @@ function FieldControl({
       const selected = Array.isArray(value) ? (value as string[]) : []
       const toggle = (v: string) =>
         onChange(selected.includes(v) ? selected.filter((s) => s !== v) : [...selected, v])
+      const move = (index: number, offset: number) => {
+        const next = [...selected]
+        const [item] = next.splice(index, 1)
+        next.splice(index + offset, 0, item)
+        onChange(next)
+      }
       return (
-        <div className="mt-2 flex flex-wrap gap-1.5">
-          {opts.map((opt) => (
-            <label
-              key={opt.value}
-              title={formatOverridesTooltip(opt.overrides)}
-              className={clsx(
-                'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer select-none',
-                selected.includes(opt.value)
-                  ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
-                  : 'border-gray-300 bg-white text-gray-600 hover:border-gray-400'
-              )}
-            >
-              <input
-                type="checkbox"
-                className="h-3 w-3 rounded border-gray-300 text-indigo-600"
-                checked={selected.includes(opt.value)}
-                onChange={() => toggle(opt.value)}
-                disabled={disabled}
-              />
-              {opt.label || opt.value}
-            </label>
-          ))}
-          {opts.length === 0 && <p className="text-xs text-gray-400">None available.</p>}
+        <div className="mt-2 space-y-2" role="group" aria-labelledby={id ? `${id}-label` : undefined} aria-describedby={describedBy}>
+          <div className="flex flex-wrap gap-1.5">
+            {opts.map((opt) => (
+              <label
+                key={opt.value}
+                title={opt.description || formatOverridesTooltip(opt.overrides)}
+                className={clsx(
+                  'flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium border cursor-pointer select-none',
+                  selected.includes(opt.value)
+                    ? 'border-indigo-500 bg-indigo-50 text-indigo-700'
+                    : 'border-gray-300 bg-white text-gray-600 hover:border-gray-400'
+                )}
+              >
+                <input
+                  type="checkbox"
+                  className="h-3 w-3 rounded border-gray-300 text-indigo-600"
+                  checked={selected.includes(opt.value)}
+                  onChange={() => toggle(opt.value)}
+                  disabled={disabled}
+                />
+                {opt.label || opt.value}
+              </label>
+            ))}
+            {opts.length === 0 && <p className="text-xs text-gray-400">None available.</p>}
+          </div>
+          {field.ordered && selected.length > 0 && (
+            <ol aria-label="Preset application order" className="list-decimal space-y-1 pl-5 text-xs text-gray-700">
+              {selected.map((key, index) => (
+                <li key={key} className="pl-1">
+                  <span className="mr-2">{optionLabel(field, key)}</span>
+                  <button type="button" aria-label={`Move ${key} up`} disabled={disabled || index === 0}
+                    onClick={() => move(index, -1)} className="rounded p-1 hover:bg-gray-100 disabled:opacity-30">
+                    <ArrowUpIcon className="inline h-3 w-3" />
+                  </button>
+                  <button type="button" aria-label={`Move ${key} down`} disabled={disabled || index === selected.length - 1}
+                    onClick={() => move(index, 1)} className="rounded p-1 hover:bg-gray-100 disabled:opacity-30">
+                    <ArrowDownIcon className="inline h-3 w-3" />
+                  </button>
+                </li>
+              ))}
+            </ol>
+          )}
         </div>
       )
     }
@@ -1294,6 +1467,8 @@ function FieldControl({
     default:
       return (
         <input
+          id={id}
+          aria-describedby={describedBy}
           type="text"
           value={(value as string) || ''}
           onChange={(e) => onChange(e.target.value)}

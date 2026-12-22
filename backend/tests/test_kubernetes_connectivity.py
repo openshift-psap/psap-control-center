@@ -12,6 +12,7 @@ from urllib3 import ProxyManager
 
 from app.api import auth, hearth
 from app.core.kubernetes import management_configuration
+from app.services import fournos_k8s_client
 from app.services.hearth_service import HearthService
 
 
@@ -40,6 +41,23 @@ def test_management_transport_uses_service_ip_and_proxy_exclusions(tmp_path, mon
         assert isinstance(transport, ProxyManager) is proxied
         if proxied:
             assert transport.proxy.host == "proxy.example.test"
+
+
+def test_fournos_keeps_certificate_verification_enabled(monkeypatch):
+    configuration = client.Configuration()
+    configuration.verify_ssl = True
+    configuration.ssl_ca_cert = "/example/management-ca.crt"
+    build_client = Mock()
+    monkeypatch.setattr(fournos_k8s_client.settings, "HEARTH_ENABLED", True)
+    monkeypatch.setattr(fournos_k8s_client, "management_configuration", lambda _: configuration)
+    for attribute in ("_api_client", "_custom_api", "_core_api"):
+        monkeypatch.setattr(fournos_k8s_client, attribute, None)
+    monkeypatch.setattr(client, "ApiClient", build_client)
+
+    assert fournos_k8s_client.is_connected()
+    configured = build_client.call_args.kwargs["configuration"]
+    assert configured.verify_ssl
+    assert configured.ssl_ca_cert == "/example/management-ca.crt"
 
 
 @pytest.mark.asyncio

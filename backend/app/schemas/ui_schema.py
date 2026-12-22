@@ -42,6 +42,7 @@ class UiOption(BaseModel):
 
     value: str
     label: str = ""
+    description: str = ""
     overrides: Dict[str, Any] = Field(default_factory=dict)
     # Sidecar metadata copied in from an enrichment `options_ref` lookup
     # (e.g. a model's GPU count, a cluster's GPU type) for the frontend to
@@ -64,6 +65,9 @@ class UiOptionsRef(BaseModel):
     """
 
     path: Optional[str] = None
+    key_path: Optional[str] = None
+    key_prefix: Optional[str] = None
+    exclude_keys: List[str] = Field(default_factory=list)
     dir: Optional[str] = None
     label_field: Optional[str] = None
     value_field: Optional[str] = None
@@ -76,6 +80,8 @@ class UiOptionsRef(BaseModel):
     # for plain catalog files like `config.d/models.yaml`, where every
     # top-level key is simply its own entry.
     preset_pool: bool = False
+    # Include inherited settings in the options' display metadata for a preset directory.
+    resolve_preset_inheritance: bool = False
 
 
 class UiVisibleIf(BaseModel):
@@ -124,9 +130,11 @@ class UiField(BaseModel):
     label: str = ""
     type: str = "text"
     required: bool = False
+    ordered: bool = False
     default: Optional[Any] = None
     help: str = ""
     placeholder: str = ""
+    placeholder_description: str = ""
     maps_to: Optional[str] = None
     options: List[UiOption] = Field(default_factory=list)
     options_ref: Optional[UiOptionsRef] = None
@@ -139,6 +147,7 @@ class UiField(BaseModel):
 class UiSection(BaseModel):
     id: str
     label: str = ""
+    collapsed: bool = False
     fields: List[UiField] = Field(default_factory=list)
 
 
@@ -236,6 +245,7 @@ class UiMode(BaseModel):
 
 class ProjectUiSchema(BaseModel):
     schema_version: int = 1
+    typed_overrides: bool = False
     project: str = ""
     title: str = ""
     description: str = ""
@@ -246,4 +256,6 @@ class ProjectUiSchema(BaseModel):
 class ProjectUiSchemaResponse(BaseModel):
     found: bool
     project: str
+    namespace: Optional[str] = None
+    ttl: Optional[str] = None
     ui_schema: Optional[ProjectUiSchema] = None

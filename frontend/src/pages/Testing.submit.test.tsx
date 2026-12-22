@@ -11,6 +11,9 @@ afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks() })
 
 function submitClient() {
   setSession({ username: 'viewer', role: 'user' })
+  vi.spyOn(fournosApi, 'getInstalledRhoai').mockResolvedValue({
+    state: 'not_detected', checked_at: '2026-12-21T14:00:00Z',
+  })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [], total: 0 })
   client.setQueryData(['forge-projects'], [])
@@ -30,6 +33,9 @@ it.each([
   { schema: false, cluster: 'janus', gpuType: 'h200', gpuCount: 2 },
 ])('previews and submits the llm-d reservation for $cluster (schema $schema)', async ({ schema, cluster, gpuType, gpuCount }) => {
   const client = submitClient()
+  const lookup = vi.mocked(fournosApi.getInstalledRhoai).mockImplementation(async (name) => ({
+    state: 'installed', version: name === 'b200' ? '3.5.4' : '3.6.0', checked_at: '2026-12-21T14:00:00Z',
+  }))
   client.setQueryData(['forge-projects'], [{ name: 'llm_d' }])
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [
     { id: 'dodo', name: 'dodo', gpu_type: 'NVIDIA H100 80GB HBM3' },
@@ -60,12 +66,26 @@ it.each([
     </MemoryRouter>
   </QueryClientProvider>)
 
-  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm_d' }).parentElement!
+  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm-d' }).parentElement!
   fireEvent.change(project, { target: { value: 'llm_d' } })
   fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
   fireEvent.click(await screen.findByRole('button', { name: new RegExp(`^${cluster}\\s`) }))
+  expect(await screen.findByText(cluster === 'b200' ? '3.5.4' : '3.6.0')).toBeVisible()
+  expect(lookup).toHaveBeenLastCalledWith(cluster, expect.any(AbortSignal))
+  if (cluster === 'janus' && schema) {
+    const clusterInput = screen.getByPlaceholderText('Search or type a cluster name...')
+    fireEvent.focus(clusterInput)
+    fireEvent.click(await screen.findByRole('button', { name: /^b200\s/ }))
+    expect(screen.queryByText('3.6.0')).toBeNull()
+    expect(await screen.findByText('3.5.4')).toBeVisible()
+    fireEvent.focus(clusterInput)
+    fireEvent.click(await screen.findByRole('button', { name: /^janus\s/ }))
+  }
   const type = screen.getByRole('combobox', { name: 'GPU type' })
-  const next = screen.getByRole('button', { name: 'Next: Project Details' })
+  const next = screen.getByRole('button', { name: schema ? 'Submit Job' : 'Next: Project Details' })
+  expect(next).toBeDisabled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
+  expect(next).toBeEnabled()
   if (gpuType) {
     if (cluster === 'b200') expect(type).toHaveTextContent('NVIDIA-A100 (a100)')
     fireEvent.change(type, { target: { value: gpuType } })
@@ -79,8 +99,12 @@ it.each([
     expect(screen.queryByRole('spinbutton', { name: 'GPU count' })).toBeNull()
   }
 
-  fireEvent.click(next)
-  fireEvent.click(await screen.findByRole('button', { name: 'Next: Review' }))
+  if (schema) {
+    fireEvent.click(screen.getByRole('button', { name: 'FournosJob YAML Preview' }))
+  } else {
+    fireEvent.click(next)
+    fireEvent.click(await screen.findByRole('button', { name: 'Next: Review' }))
+  }
   const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
   expect(preview).toHaveProperty(['spec', 'cluster'], cluster)
   if (gpuType) expect(preview).toHaveProperty(['spec', 'hardware'], { gpuType, gpuCount })
@@ -235,7 +259,7 @@ it.each([
   </QueryClientProvider>)
   const project = screen.getByRole<HTMLOptionElement>('option', { name: 'rhaiis' }).parentElement!
   fireEvent.change(project, { target: { value: 'rhaiis' } })
-  fireEvent.click(await screen.findByRole('checkbox', { name: 'Use latest main' }))
+  fireEvent.click(await screen.findByRole('radio', { name: 'Use latest main' }))
   const cluster = screen.getByPlaceholderText('Search or type a cluster name...')
   fireEvent.focus(cluster)
   expect(screen.queryByRole('button', { name: /psap-mgmt/ })).not.toBeInTheDocument()
@@ -310,7 +334,7 @@ it.each([
   fireEvent.change(pipeline.parentElement!, { target: { value: pipelineKey } })
   fireEvent.focus(screen.getByPlaceholderText('Search or type a cluster name...'))
   fireEvent.click(await screen.findByRole('button', { name: /^mi355x\s/ }))
-  fireEvent.click(screen.getByRole('checkbox', { name: 'Use latest main' }))
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
 
   const submitButton = screen.getByRole('button', { name: 'Submit CPT Pipeline' })
   expect(submitButton).toBeEnabled()
@@ -325,4 +349,113 @@ it.each([
     selected_pipeline_key: pipelineKey,
     verify_hearth_target: true,
   })))
+})
+
+it('keeps llm-d release presets, workload order, and typed overrides identical in the preview and submit request', async () => {
+  const client = submitClient()
+  client.setQueryData(['forge-projects'], [{ name: 'llm_d', cluster: 'janus' }])
+  client.setQueryData(['github-prs'], [{
+    number: 42, title: 'P/D profile', author: 'contributor', branch: 'pd-profile',
+    repository: 'openshift-psap/forge', url: 'https://github.com/openshift-psap/forge/pull/42',
+    head_sha: 'a'.repeat(40),
+  }])
+  client.setQueryData(['github-releases'], [{ tag_name: 'v0.24.0', name: 'Forge v0.24.0' }])
+  client.setQueryData(['hearthClusters'], { available: true, clusters: [{ name: 'janus' }] })
+  client.setQueryData(['project-ui-schema', 'llm_d'], {
+    found: true, namespace: 'psap-automation', ttl: '12h',
+    ui_schema: {
+      project: 'llm_d', typed_overrides: true, defaults: { llm_d_experiment_form: true }, modes: [{
+        id: 'experiment', kind: 'form', quick_presets: [], pipelines: [],
+        sections: [{ id: 'experiment', fields: [
+          { key: 'llm_d_run_kind', label: 'Run type', type: 'select', default: 'release', options: [
+            { value: 'release', label: 'Release regression', description: 'Run a predefined release suite.', overrides: {} },
+            { value: 'smoke', label: 'Smoke', description: 'Check that the model responds.', overrides: {} },
+          ] },
+          { key: 'release_recipe', label: 'Release recipe', type: 'select', required: true, options: [
+            { value: 'cpt-release-testing-gemma-4-26b-fp8', label: 'Gemma', overrides: {} },
+          ] },
+          { key: 'workloads', label: 'Workloads', type: 'multiselect', maps_to: 'runtime.benchmark_key', options: [
+            { value: 'multi-turn', label: 'Multi-turn', overrides: {} },
+            { value: 'concurrent-8k-1k', label: '8k/1k', overrides: {} },
+          ] },
+          { key: 'additional_presets', label: 'Additional presets', type: 'multiselect', ordered: true, options: [
+            { value: 'cluster_janus', label: 'Janus profile', overrides: {} },
+            { value: 'tracing', label: 'Tracing', overrides: {} },
+          ] },
+          { key: 'llm_d_yaml', label: 'Forge config overrides', type: 'textarea', options: [] },
+        ] }],
+      }],
+    },
+  })
+  vi.spyOn(fournosApi, 'getClusterOverview').mockResolvedValue({
+    cluster: 'janus', locks: [], current_jobs: [], recurring_jobs: [],
+  })
+  const submit = vi.spyOn(fournosApi, 'submitJob').mockResolvedValue({
+    status: 'ok', job_name: 'llm-d-test', redirect: '/testing/jobs/llm-d-test',
+  })
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=2']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+
+  const project = screen.getByRole<HTMLOptionElement>('option', { name: 'llm-d' }).parentElement!
+  fireEvent.change(project, { target: { value: 'llm_d' } })
+  const runType = screen.getByRole('combobox', { name: 'Run type' })
+  expect(runType).toHaveAccessibleDescription('Run a predefined release suite.')
+  fireEvent.change(runType, { target: { value: 'smoke' } })
+  expect(runType).toHaveAccessibleDescription('Check that the model responds.')
+  fireEvent.change(runType, { target: { value: 'release' } })
+  expect(screen.getByText(/Choose a pull request, a pinned commit or release, or latest main/)).toBeVisible()
+  expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
+  expect(screen.queryByRole('textbox', { name: 'Forge revision' })).toBeNull()
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Pull request' }))
+  fireEvent.change(screen.getByLabelText('Search Forge pull requests'), { target: { value: '42' } })
+  fireEvent.click(screen.getByRole('button', { name: /#42.*P\/D profile/ }))
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env', 'PULL_NUMBER'], '42')
+
+  fireEvent.click(screen.getByRole('radio', { name: 'Commit SHA or release tag' }))
+  expect(screen.getByRole('radio', { name: 'Commit SHA or release tag' }))
+    .toHaveAccessibleDescription('Run a specific Forge revision so you can repeat the same build.')
+  expect(screen.queryByLabelText('Search Forge pull requests')).toBeNull()
+  const buildRef = screen.getByRole('textbox', { name: 'Forge revision' })
+  fireEvent.change(buildRef, { target: { value: 'b'.repeat(40) } })
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env'], { PULL_PULL_SHA: 'b'.repeat(40) })
+
+  fireEvent.change(screen.getByLabelText('Or pick a published Forge release'), { target: { value: 'v0.24.0' } })
+  expect(buildRef).toHaveValue('v0.24.0')
+  expect(load(screen.getByText(/apiVersion: fournos.dev/).textContent || ''))
+    .toHaveProperty(['spec', 'env', 'PULL_PULL_SHA'], 'v0.24.0')
+  fireEvent.click(screen.getByRole('radio', { name: 'Use latest main' }))
+  expect(screen.queryByRole('textbox', { name: 'Forge revision' })).toBeNull()
+  fireEvent.change(screen.getByLabelText('Release recipe', { exact: false }), {
+    target: { value: 'cpt-release-testing-gemma-4-26b-fp8' },
+  })
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Multi-turn' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: '8k/1k' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Janus profile' }))
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Tracing' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Move tracing up' }))
+
+  const editor = screen.getByLabelText('Forge config overrides')
+  fireEvent.change(editor, { target: { value: 'burnin.enabled: [' } })
+  expect(screen.getByRole('button', { name: 'Submit Job' })).toBeDisabled()
+  expect(screen.getByText('Forge config overrides contain invalid YAML.')).toBeVisible()
+  fireEvent.change(editor, { target: { value: 'burnin.enabled: true' } })
+
+  const args = ['cpt-release-testing-gemma-4-26b-fp8', 'tracing', 'cluster_janus']
+  const configOverrides = { 'runtime.benchmark_key': ['multi-turn', 'concurrent-8k-1k'], 'burnin.enabled': true }
+  const preview = load(screen.getByText(/apiVersion: fournos.dev/).textContent || '')
+  expect(preview).toMatchObject({
+    metadata: { namespace: 'psap-automation' },
+    spec: { ttl: '12h', env: { PULL_PULL_SHA: 'main' }, executionEngine: { forge: { project: 'llm_d', args, configOverrides } } },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Submit Job' }))
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1))
+  expect(submit.mock.calls[0][0]).toMatchObject({
+    project: 'llm_d', args, config_overrides: configOverrides, use_latest_main: true, pull_sha: '',
+  })
 })

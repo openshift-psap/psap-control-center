@@ -887,6 +887,36 @@ def test_pr_provenance_schema_migrations_and_indexes_are_registered():
     assert indexes["ix_fournos_jobs_source_pr"] == (
         "source_repository, source_pr_number"
     )
+@pytest.mark.asyncio
+async def test_llm_d_requires_a_build_source_and_maps_it_to_fournos_env():
+    from app.api import fournos as fournos_api
+    from app.schemas.fournos import PullRequestSelection, SubmitJobRequest
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException, match="build source is required"):
+        fournos_api._resolve_build_source(SubmitJobRequest(project="llm_d", cluster="janus"))
+
+    for options, expected in (
+        ({"pull_sha": " v0.24.0 "}, {"PULL_PULL_SHA": "v0.24.0"}),
+        ({"use_latest_main": True}, {"PULL_PULL_SHA": "main"}),
+    ):
+        request = SubmitJobRequest(project="llm_d", cluster="janus", **options)
+        env, _ = await fournos_api._resolve_source_request(
+            request.pull_request, fournos_api._resolve_build_source(request)
+        )
+        assert env == expected
+
+    pr = PullRequestSelection(
+        repository="openshift-psap/forge", number=42,
+        url="https://github.com/openshift-psap/forge/pull/42",
+        requested_sha="a" * 40, head_branch="feature",
+    )
+    with pytest.raises(HTTPException, match="either a pinned build source"):
+        fournos_api._resolve_build_source(SubmitJobRequest(
+            project="llm_d", cluster="janus", pull_request=pr, use_latest_main=True,
+        ))
+
+
 def test_rhaiis_build_source_requires_a_pin_or_explicit_latest_main():
     from app.schemas.fournos import SubmitJobRequest
 
@@ -1322,6 +1352,7 @@ def test_llm_d_submission_checks_the_selected_hearth_gpu_reservation(
     monkeypatch.setattr(fournos_api.k8s, "create_fournos_job", create)
     req = SubmitJobRequest(
         project="llm_d", cluster="janus", args=["cluster_janus"], gpu_type=gpu_type,
+        use_latest_main=True,
         gpu_count=gpu_count, verify_hearth_target=bool(gpu_type),
     )
     user = {"username": "test", "role": "user"}

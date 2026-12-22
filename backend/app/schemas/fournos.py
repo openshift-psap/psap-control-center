@@ -23,6 +23,13 @@ def _validate_fournos_gpu_type(value: str) -> str:
 
 # -- Job schemas --
 
+class InstalledRhoaiResponse(BaseModel):
+    state: Literal["installed", "not_detected", "unavailable"]
+    version: str | None = None
+    message: str | None = None
+    checked_at: datetime
+
+
 class ArtifactEntry(BaseModel):
     path: str
     is_dir: bool
@@ -445,9 +452,8 @@ class SubmitJobRequest(BaseModel):
     config_overrides: Dict[str, Any] = Field(default_factory=dict)
     pull_request: Optional[PullRequestSelection] = None
     pull_sha: str = ""
-    # RHAIIS requires either a pinned commit/release/PR SHA or an explicit
-    # opt-in to the moving main branch. The backend validates this rather
-    # than relying only on the browser form.
+    # Explicitly select the moving main branch. RHAIIS and llm-d require
+    # either a source pin or this opt-in.
     use_latest_main: bool = False
     priority: Optional[str] = None
     gpu_type: str = ""

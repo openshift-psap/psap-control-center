@@ -27,6 +27,7 @@ import { getDisplayName, getPreferenceAccount, isAdmin, isAuthenticated } from '
 import { useClusters } from '../hooks/useClusters'
 import { useHearthClusters } from '../hooks/useHearth'
 import DynamicSubmitForm, { type MatrixClusterConstraints } from '../components/DynamicSubmitForm'
+import OptionDescriptions from '../components/OptionDescriptions'
 import ClusterCombobox from '../components/ClusterCombobox'
 import { FournosPriorityOptions } from '../components/FournosPriorityOptions'
 import ClusterScheduleModal from '../components/ClusterScheduleModal'
@@ -40,8 +41,9 @@ import ReviewRow, { ReviewSection } from '../components/ReviewRow'
 import YamlPreview from '../components/YamlPreview'
 import SearchableSelect from '../components/SearchableSelect'
 import LlmDGpuReservation, { llmDGpuOptions } from '../components/LlmDGpuReservation'
+import LlmDInstalledRhoai from '../components/LlmDInstalledRhoai'
 import EditableCombobox from '../components/EditableCombobox'
-import { getForgeProjectUiSettings } from '../projects/rhaiis'
+import { getForgeProjectUiSettings } from '../projects/forge'
 import { buildSingleJobPreview, toYamlPreview, withVersionOverride } from '../utils/fournosJobPreview'
 import { workItemFromInput } from '../utils/workItems'
 import RunGroupSelector from '../components/RunGroupSelector'
@@ -599,6 +601,23 @@ function submitFlowStage(params: URLSearchParams): { jobType: SubmitJobType; ste
   return { jobType, step }
 }
 
+const BUILD_SOURCES = [
+  { value: 'pr', label: 'Pull request', description: 'Test the selected pull request’s Forge changes at its current head commit.' },
+  { value: 'pin', label: 'Commit SHA or release tag', description: 'Run a specific Forge revision so you can repeat the same build.' },
+  { value: 'main', label: 'Use latest main', description: 'Run the latest commit on main when the job starts. Use a commit or release tag to repeat the same build.' },
+] as const
+
+type BuildSource = typeof BUILD_SOURCES[number]['value']
+
+const LLM_D_PIPELINE_DESCRIPTIONS: Record<string, string> = {
+  'forge-full': 'Clean up the test setup, prepare the environment, run the tests, and clean up again.',
+  'forge-prepare-test': 'Prepare the environment, including RHOAI installation, and then run the tests.',
+  'forge-test-only': 'Run the tests against the RHOAI installation already on the cluster.',
+  'forge-prepare-only': 'Prepare RHOAI and the model cache for later testing.',
+  'forge-replot': 'Regenerate plots and reports from an existing run’s artifacts.',
+  nightly: 'Check for a new RHOAI nightly catalog and run a simulator smoke test.',
+}
+
 function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const { data: projects } = useForgeProjects()
   const { data: registeredClusters } = useClusters()
@@ -629,10 +648,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   const [priority, setPriority] = useState('manual')
   const [exclusive, setExclusive] = useState(false)
   const [configRaw, setConfigRaw] = useState('')
-  const [pullSha, setPullSha] = useState('')
   const [selectedPR, setSelectedPR] = useState<GitHubPR | null>(null)
   const [buildSourceInput, setBuildSourceInput] = useState('')
-  const [useLatestMain, setUseLatestMain] = useState(false)
+  const [buildSource, setBuildSource] = useState<BuildSource | ''>('')
   const [prSearch, setPrSearch] = useState('')
   const [prDropdownOpen, setPrDropdownOpen] = useState(false)
   const [workItemInput, setWorkItemInput] = useState('')
@@ -766,14 +784,14 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
   // gets a fully dynamic form for free — see docs/ui-schema-spec.md.
   const refreshUiSchema = useRefreshProjectUiSchema()
   const projectUiSettings = getForgeProjectUiSettings(project)
-  const { data: githubReleases } = useGithubReleases(projectUiSettings.loadsPublishedReleases)
+  const { data: githubReleases } = useGithubReleases(projectUiSettings.requiresBuildSource)
+  const useLatestMain = buildSource === 'main'
+  const pullSha = selectedPR?.head_sha || buildSourceInput.trim()
   const buildSourceValid = !projectUiSettings.requiresBuildSource || useLatestMain || !!pullSha.trim()
 
   const showVersion = VERSION_PROJECTS.includes(project)
-  // RHAIIS follows the FourNos dashboard's continuous form: choose the
-  // project, configure one job or a CPT matrix, inspect YAML, then submit.
-  // Other projects retain the generic multi-step Control Center wizard.
   const rhaiisSinglePage = jobType === 'forge' && project === 'rhaiis'
+  const projectSinglePage = rhaiisSinglePage || (isLlmD && (!!dynamicSchema || isFetchingUiSchema))
 
   const handleRhaiisCptModeChange = useCallback((isCptMode: boolean) => {
     setRhaiisCptMode(isCptMode)
@@ -791,6 +809,13 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     )
   }, [githubPRs, prSearch])
 
+  const clearBuildSource = () => {
+    setPrSearch('')
+    setSelectedPR(null)
+    setBuildSourceInput('')
+    setPrDropdownOpen(false)
+  }
+
   const handleProjectChange = (name: string) => {
     setProject(name)
     setLlmDGpuType('')
@@ -799,34 +824,15 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
     setPriority('manual')
     setPreset('')
     setVersion('')
-    setPullSha('')
-    setSelectedPR(null)
-    setPrSearch('')
-    setBuildSourceInput('')
-    setUseLatestMain(false)
+    setBuildSource('')
+    clearBuildSource()
     const proj = projects?.find((p: ForgeProject) => p.name === name)
     if (proj?.cluster) setCluster(proj.cluster)
   }
 
-  const clearBuildSource = () => {
-    setPrSearch('')
-    setPullSha('')
-    setSelectedPR(null)
-    setBuildSourceInput('')
-    setUseLatestMain(false)
-    setPrDropdownOpen(false)
-  }
-
-  const selectPR = (pr: GitHubPR | null) => {
-    if (pr) {
-      setPrSearch(`#${pr.number} — ${pr.title} (${pr.author})`)
-      setPullSha(pr.head_sha)
-      setSelectedPR(pr)
-      setBuildSourceInput('')
-      setUseLatestMain(false)
-    } else {
-      clearBuildSource()
-    }
+  const selectPR = (pr: GitHubPR) => {
+    setPrSearch(`#${pr.number} — ${pr.title} (${pr.author})`)
+    setSelectedPR(pr)
     setPrDropdownOpen(false)
   }
 
@@ -856,7 +862,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!submissionCluster.trim() || !gpuReservationValid) return
+    if (!submissionCluster.trim() || !gpuReservationValid || !buildSourceValid) return
     const overrides = configOverrides
 
     try {
@@ -895,7 +901,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
           : ['Job Type']
 
   const outerMaxWidth =
-    rhaiisSinglePage
+    projectSinglePage
       ? 'max-w-6xl'
       : jobType === 'forge' && step === 4
       ? 'max-w-5xl'
@@ -905,7 +911,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
 
   return (
     <div className={clsx('submit-page mx-auto space-y-6', outerMaxWidth)}>
-      {step > 1 && !rhaiisSinglePage && <WizardSteps steps={wizardSteps} current={step} />}
+      {step > 1 && !projectSinglePage && <WizardSteps steps={wizardSteps} current={step} />}
 
       {step === 1 && (
         <div className="text-center">
@@ -1106,7 +1112,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
             <select value={project} onChange={(e) => handleProjectChange(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm" required>
               <option value="">Select a project</option>
-              {(projects || []).map((p: ForgeProject) => <option key={p.name} value={p.name}>{p.name}</option>)}
+              {(projects || []).map((p: ForgeProject) => <option key={p.name} value={p.name}>{p.name === 'llm_d' ? 'llm-d' : p.name}</option>)}
             </select>
           </div>
 
@@ -1136,6 +1142,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                   ? 'No Hearth clusters match the selected CPT pipeline.'
                   : isLlmD ? 'No clusters are available from Hearth.' : 'No RHAIIS clusters are available from Hearth.'}
               />
+              {isLlmD && submissionCluster.trim() && (
+                <LlmDInstalledRhoai cluster={submissionCluster.trim()} signedIn={isAuthenticated()} />
+              )}
               {useHearthForRhaiis && !useHearthForCpt && hearthClustersData?.available && cluster.trim() && !submissionCluster && (
                 <p className="mt-1 text-xs font-medium text-amber-700">Select a cluster ID from Hearth.</p>
               )}
@@ -1162,10 +1171,18 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700">Pipeline</label>
-              <select value={pipeline} onChange={(e) => setPipeline(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm">
+              <label htmlFor="forge-pipeline" className="block text-sm font-medium text-gray-700">Pipeline</label>
+              <select id="forge-pipeline" aria-describedby={isLlmD && pipelines?.some((key) => LLM_D_PIPELINE_DESCRIPTIONS[key]) ? 'llm-d-pipeline-help' : undefined} value={pipeline} onChange={(e) => setPipeline(e.target.value)} className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm">
                 {(pipelines || []).map((p: string) => <option key={p} value={p}>{p}</option>)}
               </select>
+              {isLlmD && (
+                <OptionDescriptions
+                  id="llm-d-pipeline-help"
+                  label="Pipeline"
+                  value={pipeline}
+                  options={(pipelines || []).map((key) => ({ value: key, label: key, description: LLM_D_PIPELINE_DESCRIPTIONS[key] }))}
+                />
+              )}
             </div>
 
             <div>
@@ -1235,107 +1252,131 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             </div>
           )}
 
-          {/* Pull Request picker */}
-          <div className="relative">
-            <div className="flex items-center justify-between">
-              <label className="block text-sm font-medium text-gray-700">
-                {projectUiSettings.buildSourceLabel}
-                {projectUiSettings.requiresBuildSource && <span className="text-red-500 ml-0.5">*</span>}
-                {!projectUiSettings.requiresBuildSource && <span className="text-gray-400 font-normal ml-1">(optional)</span>}
-              </label>
-              <div className="flex items-center gap-2">
-                {projectUiSettings.requiresBuildSource && (selectedPR || pullSha || buildSourceInput || useLatestMain || prSearch) && (
-                  <button
-                    type="button"
-                    onClick={clearBuildSource}
-                    className="text-xs font-medium text-gray-500 hover:text-gray-800"
-                    title="Clear the selected build source"
-                  >
-                    Clear selection
-                  </button>
-                )}
-                {githubSyncStatus?.last_synced_at && (
-                  <span
-                    className="text-[11px] text-gray-400"
-                    title="Projects, submit-form presets, and open PRs are all synced from GitHub on this schedule (plus this manual button) — not on every page load, to stay well under GitHub's rate limit."
-                  >
-                    GitHub data synced {formatAge(githubSyncStatus.last_synced_at)} ago
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => (githubSyncStatus?.in_progress || refreshGithubSync.isPending ? undefined : refreshGithubSync.mutate())}
-                  disabled={refreshGithubSync.isPending || githubSyncStatus?.in_progress}
-                  className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
-                  title="Re-sync projects, presets, pipeline definitions, and open PRs from GitHub — shared across everyone, so if someone else just clicked this it won't fire a second request"
-                >
-                  <ArrowPathIcon className={clsx('h-3.5 w-3.5', (refreshGithubSync.isPending || githubSyncStatus?.in_progress) && 'animate-spin')} />
-                  {githubSyncStatus?.in_progress ? 'Syncing…' : 'Refresh GitHub data'}
-                </button>
-              </div>
-            </div>
-            <input
-              type="text"
-              value={prSearch}
-              onChange={(e) => { setPrSearch(e.target.value); setPrDropdownOpen(true); setPullSha(''); setSelectedPR(null); setBuildSourceInput('') }}
-              onFocus={() => setPrDropdownOpen(true)}
-              disabled={projectUiSettings.requiresBuildSource && useLatestMain}
-              className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
-              placeholder="Search PRs by number, title, or author..."
-            />
-            {pullSha && (
-              <p className="mt-1 text-xs text-gray-500">
-                HEAD SHA: <code className="text-indigo-600 font-mono">{pullSha}</code>
-              </p>
-            )}
-            {selectedPR && projectUiSettings.requiresBuildSource && (
-              <p className="mt-2 text-xs text-indigo-700" role="status">
-                Pull request #{selectedPR.number} is the selected build source. Clear or change the PR to use a commit SHA, release tag, or latest main.
-              </p>
-            )}
-            {!pullSha && !projectUiSettings.requiresBuildSource && (
-              <p className="mt-1 text-xs text-gray-400">
-                {githubPRs ? `${githubPRs.length} open PR(s) loaded from Forge repo.` : 'Loading PRs...'}
-                {' '}Forge will build from this commit instead of the default image.
-              </p>
-            )}
+          <fieldset id="forge-build-source" className="space-y-2">
+            <legend className="text-sm font-medium text-gray-700">
+              {projectUiSettings.buildSourceLabel}
+              {projectUiSettings.requiresBuildSource
+                ? <span className="ml-1 text-xs font-normal text-gray-500">(required)</span>
+                : <span className="ml-1 text-xs font-normal text-gray-500">(optional)</span>}
+            </legend>
+
             {projectUiSettings.requiresBuildSource && (
               <>
-                <div className="mt-3">
-                  <label className="block text-sm font-medium text-gray-700">Commit SHA or Release Tag</label>
+                <p className="text-xs text-gray-600">Choose a pull request, a pinned commit or release, or latest main before submitting.</p>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {BUILD_SOURCES.map(({ value, label, description }) => (
+                    <label key={value} className={clsx(
+                      'flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2 text-sm font-medium',
+                      buildSource === value ? 'border-indigo-500 bg-indigo-50 text-indigo-700' : 'border-gray-200 text-gray-700',
+                    )} title={isLlmD ? description : undefined}>
+                      <input
+                        type="radio"
+                        name="forge-build-source"
+                        value={value}
+                        checked={buildSource === value}
+                        aria-describedby={isLlmD && buildSource === value ? 'llm-d-build-source-help' : undefined}
+                        onChange={() => {
+                          clearBuildSource()
+                          setBuildSource(value)
+                        }}
+                        className="border-gray-300 text-indigo-600"
+                      />
+                      {label}
+                    </label>
+                  ))}
+                </div>
+                {isLlmD && (
+                  <OptionDescriptions id="llm-d-build-source-help" label="Build source" value={buildSource} options={[...BUILD_SOURCES]} />
+                )}
+              </>
+            )}
+
+            {(!projectUiSettings.requiresBuildSource || buildSource === 'pr') && (
+              <div className="relative">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="forge-pr-search" className="text-sm text-gray-700">Search Forge pull requests</label>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {githubSyncStatus?.last_synced_at && (
+                      <span
+                        className="text-[11px] text-gray-400"
+                        title="Projects, submit-form presets, and open PRs are all synced from GitHub on this schedule (plus this manual button) — not on every page load, to stay well under GitHub's rate limit."
+                      >
+                        GitHub data synced {formatAge(githubSyncStatus.last_synced_at)} ago
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => (githubSyncStatus?.in_progress || refreshGithubSync.isPending ? undefined : refreshGithubSync.mutate())}
+                      disabled={refreshGithubSync.isPending || githubSyncStatus?.in_progress}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-800 disabled:opacity-50"
+                      title="Re-sync projects, presets, pipeline definitions, and open PRs from GitHub — shared across everyone, so if someone else just clicked this it won't fire a second request"
+                    >
+                      <ArrowPathIcon className={clsx('h-3.5 w-3.5', (refreshGithubSync.isPending || githubSyncStatus?.in_progress) && 'animate-spin')} />
+                      {githubSyncStatus?.in_progress ? 'Syncing…' : 'Refresh GitHub data'}
+                    </button>
+                  </div>
+                </div>
+                <input
+                  id="forge-pr-search"
+                  type="text"
+                  value={prSearch}
+                  onChange={(e) => { setPrSearch(e.target.value); setPrDropdownOpen(true); setSelectedPR(null) }}
+                  onFocus={() => setPrDropdownOpen(true)}
+                  className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+                  placeholder="Search PRs by number, title, or author..."
+                />
+                {selectedPR ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-gray-600">
+                    <p role="status">Selected PR #{selectedPR.number} · HEAD SHA <code className="break-all text-indigo-600">{selectedPR.head_sha}</code></p>
+                    <button type="button" onClick={clearBuildSource} className="font-medium text-indigo-700 hover:underline">
+                      Clear pull request
+                    </button>
+                  </div>
+                ) : projectUiSettings.requiresBuildSource && (
+                  <p className="mt-1 text-xs text-gray-500">Select a pull request from the results to use its head commit.</p>
+                )}
+                {prDropdownOpen && filteredPRs.length > 0 && (
+                  <div className="absolute z-20 mt-1 max-h-60 w-full overflow-y-auto rounded-md border border-gray-200 bg-white shadow-lg">
+                    {filteredPRs.map((pr) => (
+                      <button
+                        key={pr.number}
+                        type="button"
+                        onClick={() => selectPR(pr)}
+                        className="w-full text-left px-3 py-2 text-sm hover:bg-indigo-50 border-b border-gray-50"
+                      >
+                        <span className="font-medium text-gray-900">#{pr.number}</span>
+                        <span className="text-gray-600 ml-1">{pr.title}</span>
+                        <span className="text-gray-400 ml-1">({pr.author})</span>
+                        {pr.draft && <span className="ml-1 text-xs text-yellow-600">[draft]</span>}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {buildSource === 'pin' && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div>
+                  <label htmlFor="forge-build-ref" className="block text-sm text-gray-700">Forge revision</label>
                   <input
+                    id="forge-build-ref"
                     type="text"
                     value={buildSourceInput}
-                    onChange={(e) => {
-                      setBuildSourceInput(e.target.value)
-                      setPullSha(e.target.value.trim())
-                      setSelectedPR(null)
-                      setPrSearch('')
-                      setUseLatestMain(false)
-                    }}
-                    disabled={useLatestMain || !!selectedPR}
-                    required={!useLatestMain && !pullSha}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
-                    placeholder="e.g. 711b5b24... or v0.24.0"
+                    onChange={(e) => setBuildSourceInput(e.target.value)}
+                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
+                    placeholder="e.g. 711b5b24 or v0.24.0"
                   />
-                  <p className="mt-1 text-xs text-gray-400">Pin a commit, PR HEAD SHA, or published Forge release for reproducible runs.</p>
                 </div>
-                <div className="mt-3">
-                  <label className="block text-sm font-medium text-gray-700">Published Forge releases</label>
+                <div>
+                  <label htmlFor="forge-build-release" className="block text-sm text-gray-700">Or pick a published Forge release</label>
                   <select
+                    id="forge-build-release"
                     value={buildSourceInput}
-                    onChange={(e) => {
-                      const value = e.target.value
-                      setBuildSourceInput(value)
-                      setPullSha(value)
-                      setSelectedPR(null)
-                      setPrSearch('')
-                      setUseLatestMain(false)
-                    }}
-                    disabled={useLatestMain || !!selectedPR}
-                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm disabled:bg-gray-100 disabled:text-gray-400"
+                    onChange={(e) => setBuildSourceInput(e.target.value)}
+                    className="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-indigo-500 focus:ring-indigo-500 sm:text-sm"
                   >
-                    <option value="">Select a release tag (optional)</option>
+                    <option value="">Select a release tag</option>
                     {(githubReleases || []).map((release) => (
                       <option key={release.tag_name} value={release.tag_name}>
                         {release.name || release.tag_name}{release.prerelease ? ' (pre-release)' : ''}
@@ -1343,55 +1384,14 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
                     ))}
                   </select>
                 </div>
-                <div className="mt-3">
-                  <label className="flex items-center gap-2 text-sm text-gray-700">
-                    <input
-                      type="checkbox"
-                      checked={useLatestMain}
-                      disabled={!!selectedPR}
-                      onChange={(e) => {
-                        const checked = e.target.checked
-                        setUseLatestMain(checked)
-                        if (checked) {
-                          setPullSha('')
-                          setSelectedPR(null)
-                          setBuildSourceInput('')
-                          setPrSearch('')
-                        }
-                      }}
-                      className="rounded border-gray-300 text-indigo-600"
-                    />
-                    Use latest <code>main</code>
-                  </label>
-                  {useLatestMain && (
-                    <div className="mt-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-800">
-                      <strong>Warning:</strong> <code>main</code> changes frequently and may contain untested code or configuration changes. It can be incompatible with this pipeline and makes failures harder to reproduce. Use a pinned commit or release tag for stable runs.
-                    </div>
-                  )}
-                </div>
-              </>
-            )}
-            {prDropdownOpen && filteredPRs.length > 0 && (
-              <div className="absolute z-20 mt-1 w-full max-h-60 overflow-y-auto rounded-md bg-white shadow-lg border border-gray-200">
-                <button type="button" onClick={() => selectPR(null)} className="w-full text-left px-3 py-2 text-sm text-gray-500 hover:bg-gray-50 border-b border-gray-100">
-                  None (clear selection)
-                </button>
-                {filteredPRs.map((pr) => (
-                  <button
-                    key={pr.number}
-                    type="button"
-                    onClick={() => selectPR(pr)}
-                    className="w-full text-left px-3 py-2 text-sm hover:bg-indigo-50 border-b border-gray-50"
-                  >
-                    <span className="font-medium text-gray-900">#{pr.number}</span>
-                    <span className="text-gray-600 ml-1">{pr.title}</span>
-                    <span className="text-gray-400 ml-1">({pr.author})</span>
-                    {pr.draft && <span className="ml-1 text-xs text-yellow-600">[draft]</span>}
-                  </button>
-                ))}
               </div>
             )}
-          </div>
+            {useLatestMain && !isLlmD && (
+              <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Forge uses the latest commit on <code>main</code> when the job runs. Choose a commit SHA or release tag for a reproducible run.
+              </p>
+            )}
+          </fieldset>
 
           {workItemConfig?.enabled && (
             <div>
@@ -1422,11 +1422,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             <RunGroupSelector selectedIds={runGroupIds} onChange={setRunGroupIds} />
           </div>
 
-          {rhaiisSinglePage ? (
-            <p className="border-t border-gray-100 pt-3 text-xs text-gray-500">
-              Configure the RHAIIS job below, review the generated FournosJob YAML, and submit from the bottom of this form.
-            </p>
-          ) : (
+          {!projectSinglePage && (
             <div className="flex items-center justify-between pt-2">
               <button
                 type="button"
@@ -1462,11 +1458,13 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
       )}
 
       {/* Keep each project's draft mounted while editing Basics in the wizard. */}
-      {jobType === 'forge' && dynamicSchema && (!rhaiisSinglePage || step === 2) && (
+      {jobType === 'forge' && dynamicSchema && (!projectSinglePage || step === 2) && (
         <DynamicSubmitForm
           key={project}
           project={project}
           schema={dynamicSchema}
+          previewNamespace={uiSchemaResp?.namespace}
+          previewTtl={uiSchemaResp?.ttl}
           basics={{
             cluster: submissionCluster,
             clusterGpuType: selectedCluster?.gpu_type,
@@ -1474,9 +1472,9 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
             pipeline, owner, priority, exclusive, pullSha, pullRequest, useLatestMain,
             prLabel: prSearch || pullSha, scheduling, workItems, runGroupIds, runGroups,
           }}
-          step={rhaiisSinglePage ? 2 : step - 1}
-          singlePage={rhaiisSinglePage}
-          onBack={() => navigateSubmitStage('forge', step - 1)}
+          step={projectSinglePage ? 2 : step - 1}
+          singlePage={projectSinglePage}
+          onBack={() => projectSinglePage ? navigateSubmitStage('', 1) : navigateSubmitStage('forge', step - 1)}
           onNext={() => navigateSubmitStage('forge', step + 1)}
           onSubmitted={onSubmitted}
           onMatrixConstraintsChange={setMatrixClusterConstraints}
@@ -1489,9 +1487,11 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
         />
       )}
 
-      {rhaiisSinglePage && step === 2 && !dynamicSchema && (
+      {projectSinglePage && step === 2 && !dynamicSchema && (
         <div className="rounded-lg border border-gray-200 bg-white p-4 text-sm text-gray-500">
-          {isFetchingUiSchema ? 'Loading the RHAIIS submit form…' : 'The RHAIIS submit form could not be loaded. Refresh the project form configuration and try again.'}
+          {isFetchingUiSchema
+            ? `Loading the ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form…`
+            : `The ${isLlmD ? 'llm-d' : 'RHAIIS'} submit form could not be loaded. Refresh from Forge to try again.`}
         </div>
       )}
 
@@ -1557,7 +1557,7 @@ function SubmitForm({ onSubmitted }: { onSubmitted?: (name: string) => void }) {
               {owner && <ReviewRow label="Requested by" value={owner} />}
               <ReviewRow label="Priority" value={priority || 'Cluster default (no priority class)'} />
               {exclusive && <ReviewRow label="Exclusive" value="Yes" />}
-              {projectUiSettings.requiresBuildSource && useLatestMain && <ReviewRow label={projectUiSettings.buildSourceLabel} value="Latest main (un-pinned)" />}
+              {useLatestMain && <ReviewRow label={projectUiSettings.buildSourceLabel} value="Latest main (un-pinned)" />}
               {pullSha && <ReviewRow label={projectUiSettings.buildSourceLabel} value={prSearch || pullSha} mono={!prSearch} />}
               {workItems.map((item) => (
                 <ReviewRow key={`${item.provider}-${item.key || item.url}`} label="Work item" value={item.key || item.url} />

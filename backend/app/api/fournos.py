@@ -11,6 +11,7 @@ import logging
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections import OrderedDict, deque
 from datetime import date, datetime, timezone
@@ -57,6 +58,7 @@ from app.schemas.fournos import (
     HistoryPreferenceUpdate,
     HistoryViewState,
     HoldSlotRequest,
+    InstalledRhoaiResponse,
     JobEventResponse,
     JobListResponse,
     PullRequestSelection,
@@ -86,12 +88,12 @@ from app.services import fournos_db_service as db_svc
 from app.services import cpt_run_views
 from app.services.job_user_associations import AccountDirectory, load_directory
 from app.services.job_name_search import compile_job_name_pattern
-from app.services import rhaiis_inference_logs, rhaiis_submission
+from app.services import rhaiis_inference_logs, rhaiis_submission, target_cluster
 from app.services import fournos_k8s_client as k8s
 from app.services.hearth_service import get_hearth_service
 from app.services import cpt_run_versions, pipeline_definitions
 from app.services import project_adapters
-from app.services import project_ui_schema, recurring_schedule
+from app.services import llm_d_cluster, llm_d_ui_schema, project_ui_schema, recurring_schedule
 from app.services.source_provenance import clear_changed_build_snapshot, extract_source_request_fields
 from app.services.failure_details import (
     first_actionable_failure,
@@ -229,7 +231,8 @@ async def _resolve_source_request(
 # module before the RHAIIS adapter was split into its own service.
 def _resolve_build_source(req: SubmitJobRequest | SubmitMatrixRequest) -> str:
     return project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
+        req.project, req.pull_sha, req.use_latest_main,
+        has_pull_request=req.pull_request is not None,
     )
 
 
@@ -1638,7 +1641,7 @@ async def get_rhaiis_inference_logs(
             k8s.get_secret,
             tail_lines=300,
         )
-    except rhaiis_inference_logs.InferenceLogsError as exc:
+    except target_cluster.TargetClusterError as exc:
         raise HTTPException(exc.status_code, exc.detail) from exc
 
 
@@ -2128,9 +2131,7 @@ async def submit_job(req: SubmitJobRequest, user=Depends(require_auth)):
         req.project, dict(req.config_overrides)
     )
     owner = _verified_owner(user)
-    resolved_pull_sha = project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
-    )
+    resolved_pull_sha = _resolve_build_source(req)
     env, source_fields = await _resolve_source_request(
         req.pull_request, resolved_pull_sha
     )
@@ -2833,9 +2834,7 @@ async def submit_matrix(req: SubmitMatrixRequest, user=Depends(require_auth)):
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from exc
-    resolved_pull_sha = project_adapters.resolve_build_source(
-        req.project, req.pull_sha, req.use_latest_main
-    )
+    resolved_pull_sha = _resolve_build_source(req)
     source_env, source_fields = await _resolve_source_request(
         req.pull_request, resolved_pull_sha
     )
@@ -3134,7 +3133,11 @@ async def project_ui_schema_api(project_name: str):
     """
     schema = await project_ui_schema.get_schema(project_name)
     return ProjectUiSchemaResponse(
-        found=schema is not None, project=project_name, ui_schema=schema
+        found=schema is not None,
+        project=project_name,
+        namespace=settings.FOURNOS_NAMESPACE,
+        ttl=settings.FOURNOS_DEFAULT_JOB_TTL,
+        ui_schema=schema,
     )
 
 
@@ -3150,6 +3153,30 @@ async def project_ui_schema_refresh(project_name: str, _=Depends(require_auth)):
         )
     schema = await project_ui_schema.get_schema(project_name)
     return {"status": "ok", "found": schema is not None}
+
+
+@router.get("/projects/llm_d/installed-rhoai", response_model=InstalledRhoaiResponse)
+async def llm_d_installed_rhoai(
+    response: Response,
+    cluster: str = Query(min_length=1, max_length=63, pattern=r"^[a-z0-9](?:[-a-z0-9]*[a-z0-9])?$"),
+    _user=Depends(require_auth),
+) -> InstalledRhoaiResponse:
+    response.headers["Cache-Control"] = "private, no-store"
+    return await asyncio.to_thread(llm_d_cluster.get_installed_rhoai, cluster, k8s.get_secret)
+
+
+@router.get("/projects/llm_d/deployment-catalog")
+async def llm_d_deployment_catalog(
+    revision: str = Query(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,127}$"),
+) -> dict:
+    try:
+        return await asyncio.to_thread(llm_d_ui_schema.deployment_catalog_at_revision, revision)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise HTTPException(404, "This Forge revision does not contain the llm-d deployment configuration.") from exc
+        raise HTTPException(502, "Could not read the Forge revision's llm-d deployment configuration.") from exc
+    except urllib.error.URLError as exc:
+        raise HTTPException(502, "Could not read the Forge revision's llm-d deployment configuration.") from exc
 
 
 @router.get("/pipelines")

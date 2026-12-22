@@ -367,6 +367,13 @@ export interface HearthClusterListResponse {
   available: boolean
 }
 
+export interface InstalledRhoai {
+  state: 'installed' | 'not_detected' | 'unavailable'
+  version?: string | null
+  message?: string | null
+  checked_at: string
+}
+
 export interface HearthStatus {
   cluster_names?: string[]
   available: boolean
@@ -1071,6 +1078,7 @@ export interface InferenceServerLogs {
 export interface UiOption {
   value: string
   label: string
+  description?: string
   overrides: Record<string, unknown>
   extra: Record<string, unknown>
 }
@@ -1087,6 +1095,7 @@ export interface UiOptionRestriction {
 }
 
 export interface UiField {
+  ordered?: boolean
   key: string
   label: string
   type: 'text' | 'textarea' | 'number' | 'boolean' | 'select' | 'multiselect' | 'radio' | 'hidden'
@@ -1094,6 +1103,7 @@ export interface UiField {
   default?: unknown
   help: string
   placeholder: string
+  placeholder_description?: string
   maps_to?: string | null
   options: UiOption[]
   visible_if?: UiVisibleIf | null
@@ -1103,6 +1113,7 @@ export interface UiField {
 }
 
 export interface UiSection {
+  collapsed?: boolean
   id: string
   label: string
   fields: UiField[]
@@ -1157,6 +1168,7 @@ export interface UiMode {
 }
 
 export interface ProjectUiSchema {
+  typed_overrides?: boolean
   schema_version: number
   project: string
   title: string
@@ -1166,6 +1178,8 @@ export interface ProjectUiSchema {
 }
 
 export interface ProjectUiSchemaResponse {
+  namespace?: string | null
+  ttl?: string | null
   found: boolean
   project: string
   ui_schema: ProjectUiSchema | null
