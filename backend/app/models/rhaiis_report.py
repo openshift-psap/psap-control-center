@@ -1,6 +1,16 @@
-from sqlalchemy import Column, DateTime, String, Text
+from sqlalchemy import Boolean, JSON, Column, DateTime, ForeignKeyConstraint, Index, String, Text
 
 from app.core.database import Base
+
+
+class ReportCatalogState(Base):
+    __tablename__ = "rhaiis_report_catalog_state"
+
+    bucket = Column(String(255), primary_key=True)
+    last_sync = Column(DateTime(timezone=True))
+    terminal_jobs = Column(JSON, nullable=False, default=list)
+    jobs_digest = Column(String(64))
+    sync_delayed = Column(Boolean, nullable=False, default=False)
 
 
 class RhaiisReport(Base):
@@ -17,3 +27,25 @@ class RhaiisReport(Base):
     candidate = Column(Text, nullable=False)
     baseline = Column(Text, nullable=False)
     accelerator = Column(Text, nullable=False)
+
+
+
+class RhaiisReportNote(Base):
+    __tablename__ = "rhaiis_report_notes"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["report_id", "bucket"], ["rhaiis_reports.id", "rhaiis_reports.bucket"],
+            ondelete="CASCADE",
+        ),
+        Index("ix_rhaiis_report_notes_report", "bucket", "report_id", "created_at", "id"),
+    )
+
+    id = Column(String(36), primary_key=True)
+    report_id = Column(String(64), nullable=False)
+    bucket = Column(String(255), nullable=False)
+    author_subject = Column(Text, nullable=False)
+    author_name = Column(Text, nullable=False)
+    body = Column(Text, nullable=False)
+    section = Column(String(160), nullable=False, default="")
+    created_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(DateTime(timezone=True))

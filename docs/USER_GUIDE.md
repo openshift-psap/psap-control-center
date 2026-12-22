@@ -13,13 +13,30 @@ You can browse everything without signing in. To make changes (add clusters, cre
 
 ## Signing In
 
-1. Click the **Sign In** button in the header
-2. Enter your standard-user or administrator username and password
-3. Click **Sign In**
+1. Click **Sign In** in the header and choose Google when SSO is configured.
+2. Sign in with your permitted Google Workspace account.
+3. If your deployment enables local login, its username/password option is also
+   available for local or fallback accounts.
 
-Once authenticated, the header shows your username and a **Sign Out** button.
-Sessions last eight hours by default and are maintained by a secure HttpOnly
-cookie.
+Sessions last eight hours by default and use an HttpOnly cookie.
+
+### Link GitHub and Slack for job traceability
+
+After Google sign-in, open **Settings → Connected accounts** and select
+**Link GitHub** or **Link Slack**. Complete the provider's authorization, then
+check the linked identity shown in Settings. These connections belong to your
+Google SSO user and do not replace your Google sign-in or name.
+
+Jobs matching your recorded requester or a linked identity display your Google
+full name and appear under **My jobs**, including jobs started outside Control
+Center. Unmatched jobs retain the Forge-provided owner. Slack matching uses the
+workspace/member ID, not a human display name. Linking does not add permissions.
+Use **Reconnect** to refresh an identity or **Disconnect** to remove its link.
+
+A disabled button means an administrator must configure that provider. The Slack
+notification webhook does not enable Slack account linking. See the
+[SSO and account-linking setup guide](ACCOUNT_OAUTH.md) for provider registration,
+local testing, supported owner formats, and troubleshooting.
 
 ## Dashboard
 
@@ -241,6 +258,17 @@ The **Schedules/Locks** tab has two views:
 
 The cluster scheduling overview combines current jobs, recurring jobs, and
 locks so a user can assess availability before submitting or scheduling work.
+
+## Results
+
+Open **Results → RHAIIS analysis reports** and sign in to search published
+reports by model, version, or Forge job. Select **Open report** to read the
+analysis and its notes. Existing links from Forge notifications still open the
+same report.
+
+The catalog updates when report availability changes and keeps your current
+filters and page. Returning after a disconnect loads the latest catalog. You
+can also select **Filters → Refresh reports** at any time.
 
 ## Hearth Integration
 

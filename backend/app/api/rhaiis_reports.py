@@ -1,27 +1,28 @@
+import asyncio
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
+from uuid import UUID, uuid4
 
 from botocore.exceptions import BotoCoreError, ClientError
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
-from sqlalchemy import func, select
+from pydantic import BaseModel, StringConstraints
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 
-from app.core.auth import require_auth
+from app.core.auth import get_current_user, require_auth
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
 from app.models.fournos_job import FournosJob
-from app.models.rhaiis_report import RhaiisReport
+from app.models.rhaiis_report import ReportCatalogState, RhaiisReport, RhaiisReportNote
 from app.services import project_ui_schema
 from app.services import rhaiis_reports as catalog
+from app.services.report_events import events
 
 router = APIRouter(dependencies=[Depends(require_auth)])
 NO_STORE = {"Cache-Control": "private, no-store"}
-QUEUED = {"Pending", "Resolving", "Admitted", "Queued", "Scheduled"}
-TERMINAL = {"Succeeded", "Failed", "Stopped", "Cancelled", "Canceled"}
 ReportStatus = Literal["ready", "queued", "generating", "no-report"]
 FILTER_FIELDS = ("model", "candidate", "baseline", "cluster", "accelerator")
 MODEL_KEY = "tests.rhaiis.model_key"
@@ -165,40 +166,30 @@ async def list_reports(
         raise HTTPException(422, "The end of the report date range must be after the start.")
 
     response.headers.update(NO_STORE)
+    state = await db.get(ReportCatalogState, bucket)
+    last_sync = catalog.utc(state.last_sync) if state and state.last_sync else None
+    confirmed_jobs = set(state.terminal_jobs) if state else set()
     reports = [_published(*row) for row in await db.execute(_published_query(bucket))]
     published_jobs = {row.job for row in reports if row.job}
     forge = FournosJob.fjob_spec["executionEngine"]["forge"]
     jobs = (await db.execute(
-        select(
-            FournosJob.name, FournosJob.cluster, FournosJob.status,
+        catalog.analysis_jobs(
+            FournosJob.id, FournosJob.name, FournosJob.cluster, FournosJob.status,
             FournosJob.created_at, FournosJob.completed_at, FournosJob.config_overrides,
             FournosJob.preset, forge["args"], forge["configOverrides"],
             FournosJob.cpt_run_metadata["model_preset"].as_string(),
-        ).where(
-            FournosJob.project == "rhaiis",
-            FournosJob.is_lock.is_not(True),
-            FournosJob.trigger_type.is_distinct_from("recurring-parent"),
-            func.lower(FournosJob.config_overrides["rhaiis.agent_analysis.enabled"].as_string())
-            .in_(("true", "1")),
         )
     )).all()
     unpublished_jobs = [row for row in jobs if row.name not in published_jobs]
     presets, model_ids = await _job_model_catalog() if unpublished_jobs else ({}, {})
     for (
-        job, job_cluster, phase, requested_at, completed_at, overrides,
+        job_id, job, job_cluster, phase, requested_at, completed_at, overrides,
         stored_preset, args, forge_overrides, cpt_preset,
     ) in unpublished_jobs:
         settings_by_job = {**(forge_overrides or {}), **(overrides or {})}
-        synchronized_after_completion = (
-            completed_at and catalog.last_sync and catalog.last_sync >= catalog.utc(completed_at)
-        )
-        job_status: ReportStatus = "generating"
-        if phase in QUEUED:
-            job_status = "queued"
-        elif phase in TERMINAL and synchronized_after_completion:
-            if not include_no_report:
-                continue
-            job_status = "no-report"
+        job_status = catalog.report_status(phase, job_id, completed_at, last_sync, confirmed_jobs)
+        if job_status == "no-report" and not include_no_report:
+            continue
         reports.append(ReportEntry(
             id=f"job:{job}", status=job_status, job=job, has_job=True,
             model=_job_model(
@@ -235,8 +226,36 @@ async def list_reports(
     offset = (page - 1) * per_page
     return ReportList(
         reports=filtered[offset:offset + per_page], total=len(filtered), facets=facets,
-        last_synced=catalog.last_sync, sync_delayed=catalog.sync_delayed,
+        last_synced=last_sync,
+        sync_delayed=bool(state and state.sync_delayed),
     )
+
+
+@router.get("/events", dependencies=[Depends(_bucket)])
+async def report_events(request: Request):
+    async def stream():
+        with events.subscribe() as pending:
+            # Subscribe before the first invalidation so a reconnect or an update
+            # racing the initial catalog request is recovered by a fresh read.
+            pending.set()
+            while get_current_user(request):
+                try:
+                    await asyncio.wait_for(pending.wait(), 15)
+                except asyncio.TimeoutError:
+                    yield ": heartbeat\n\n"
+                    continue
+                pending.clear()
+                # Check the cookie and current account before sending an update.
+                # Use a short-lived session, never a connection per idle browser.
+                try:
+                    async with AsyncSessionLocal() as db:
+                        await require_auth(request, db)
+                except HTTPException:
+                    return
+                yield "event: catalog\ndata: changed\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream",
+                             headers={**NO_STORE, "X-Accel-Buffering": "no"})
 
 
 @router.get("/{report_id}", response_model=ReportEntry)
@@ -293,3 +312,151 @@ async def get_report_html(
             "X-Content-Type-Options": "nosniff",
         },
     )
+
+
+PublishedReportId = Annotated[str, Path(pattern=r"^[0-9a-f]{64}$")]
+_NOTES_PAGE_SIZE = 25
+
+
+class ReportNoteInput(BaseModel):
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    section: Annotated[str, StringConstraints(strip_whitespace=True, max_length=160)] = ""
+
+
+class ReportNoteEntry(ReportNoteInput):
+    id: str
+    author: str
+    created_at: datetime
+    updated_at: datetime | None
+    can_edit: bool
+    can_delete: bool
+
+
+class ReportNoteList(BaseModel):
+    notes: list[ReportNoteEntry]
+    focused_note: ReportNoteEntry | None
+    has_more: bool
+
+
+def _note_query(report_id: str, bucket: str):
+    return select(RhaiisReportNote).where(
+        RhaiisReportNote.report_id == report_id, RhaiisReportNote.bucket == bucket,
+    )
+
+
+def _note_entry(note: RhaiisReportNote, user: dict) -> ReportNoteEntry:
+    owns_note = note.author_subject == user["subject"]
+    return ReportNoteEntry(
+        id=note.id, body=note.body, section=note.section, author=note.author_name,
+        created_at=catalog.utc(note.created_at),
+        updated_at=catalog.utc(note.updated_at) if note.updated_at else None,
+        can_edit=owns_note, can_delete=owns_note or user["role"] == "admin",
+    )
+
+
+async def _require_report(db: AsyncSession, report_id: str, bucket: str) -> None:
+    if await db.scalar(select(RhaiisReport.id).where(
+        RhaiisReport.id == report_id, RhaiisReport.bucket == bucket,
+    )) is None:
+        raise HTTPException(404, "Report not found.")
+
+
+async def _note_for_update(
+    db: AsyncSession, report_id: str, bucket: str, note_id: UUID,
+) -> RhaiisReportNote:
+    note = await db.scalar(
+        _note_query(report_id, bucket).where(RhaiisReportNote.id == str(note_id)).with_for_update()
+    )
+    if note is None:
+        raise HTTPException(404, "Note not found.")
+    return note
+
+
+@router.get("/{report_id}/notes", response_model=ReportNoteList)
+async def list_report_notes(
+    response: Response,
+    report_id: PublishedReportId,
+    page: int = Query(1, ge=1, le=100_000),
+    focus: UUID | None = None,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    await _require_report(db, report_id, bucket)
+    query = _note_query(report_id, bucket)
+    rows = (await db.scalars(
+        query.order_by(RhaiisReportNote.created_at.desc(), RhaiisReportNote.id.desc())
+        .offset((page - 1) * _NOTES_PAGE_SIZE)
+        .limit(_NOTES_PAGE_SIZE + 1)
+    )).all()
+    notes = [_note_entry(row, user) for row in rows[:_NOTES_PAGE_SIZE]]
+    focused_note = None
+    if focus:
+        focus_id = str(focus)
+        focused_note = next((note for note in notes if note.id == focus_id), None)
+        if focused_note is None:
+            row = await db.scalar(query.where(RhaiisReportNote.id == focus_id))
+            focused_note = _note_entry(row, user) if row else None
+    response.headers.update(NO_STORE)
+    return ReportNoteList(
+        notes=notes, focused_note=focused_note, has_more=len(rows) > _NOTES_PAGE_SIZE,
+    )
+
+
+@router.post("/{report_id}/notes", response_model=ReportNoteEntry, status_code=201)
+async def add_report_note(
+    response: Response,
+    report_id: PublishedReportId,
+    payload: ReportNoteInput,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    await _require_report(db, report_id, bucket)
+    note = RhaiisReportNote(
+        id=str(uuid4()), report_id=report_id, bucket=bucket,
+        author_subject=user["subject"], author_name=user.get("name") or user["username"],
+        created_at=datetime.now(timezone.utc), **payload.model_dump(),
+    )
+    db.add(note)
+    entry = _note_entry(note, user)
+    await db.commit()
+    response.headers.update(NO_STORE)
+    return entry
+
+
+@router.patch("/{report_id}/notes/{note_id}", response_model=ReportNoteEntry)
+async def edit_report_note(
+    response: Response,
+    report_id: PublishedReportId,
+    note_id: UUID,
+    payload: ReportNoteInput,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    note = await _note_for_update(db, report_id, bucket, note_id)
+    if note.author_subject != user["subject"]:
+        raise HTTPException(403, "Only the author can edit this note.")
+    note.body, note.section = payload.body, payload.section
+    note.updated_at = datetime.now(timezone.utc)
+    entry = _note_entry(note, user)
+    await db.commit()
+    response.headers.update(NO_STORE)
+    return entry
+
+
+@router.delete("/{report_id}/notes/{note_id}", status_code=204)
+async def delete_report_note(
+    report_id: PublishedReportId,
+    note_id: UUID,
+    db: AsyncSession = Depends(get_db),
+    bucket: str = Depends(_bucket),
+    user: dict = Depends(require_auth),
+):
+    note = await _note_for_update(db, report_id, bucket, note_id)
+    if note.author_subject != user["subject"] and user["role"] != "admin":
+        raise HTTPException(403, "You do not have permission to remove this note.")
+    await db.delete(note)
+    await db.commit()
+    return Response(status_code=204, headers=NO_STORE)

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Popover } from '@headlessui/react'
 import { AdjustmentsHorizontalIcon, ArrowLeftIcon, ArrowPathIcon, ChevronDownIcon } from '@heroicons/react/24/outline'
+import RhaiisReportNotes from './RhaiisReportNotes'
+import { isReportNoteId, reportCatalogPath } from '../utils/rhaiisReportLinks'
 import { getPreferenceAccount } from '../stores/authStore'
 import { rhaiisReportsApi, type RhaiisReportEntry, type RhaiisReportStatus } from '../services/api'
 
@@ -46,6 +48,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   const [params, setParams] = useSearchParams()
   const get = (key: string) => params.get(`report_${key}`) || ''
   const reportId = params.get('report') || ''
+  const noteId = params.get('note')
   const viewer = getPreferenceAccount()
   const text = get('q')
   const [query, setQuery] = useState(text)
@@ -73,11 +76,36 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     page,
     per_page: pageSize,
   }
+  const client = useQueryClient()
+  const watching = authenticated && !reportId && !invalidRange
+  useEffect(() => {
+    if (!watching) return
+    const source = new EventSource('/api/v1/rhaiis/reports/events')
+    const filters = { queryKey: ['rhaiis-reports', viewer] }
+    let closed = false
+    let timer: number | undefined
+    function onCatalog() {
+      if (timer !== undefined) return
+      timer = window.setTimeout(async () => {
+        timer = undefined
+        // Cancel an older snapshot, including an initial request still in flight.
+        await client.cancelQueries(filters)
+        if (!closed) void client.invalidateQueries(filters)
+      }, 150)
+    }
+    source.addEventListener('catalog', onCatalog)
+    return () => {
+      closed = true
+      window.clearTimeout(timer)
+      source.removeEventListener('catalog', onCatalog)
+      source.close()
+    }
+  }, [client, viewer, watching])
+
   const list = useQuery({
     queryKey: ['rhaiis-reports', viewer, searchFilters],
     queryFn: ({ signal }) => rhaiisReportsApi.list(searchFilters, signal),
-    enabled: authenticated && !reportId && !invalidRange,
-    refetchInterval: 30_000,
+    enabled: watching,
     retry: false,
   })
   const detail = useQuery({
@@ -100,7 +128,8 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
     const next = new URLSearchParams(params)
     if (id) next.set('report', id)
     else next.delete('report')
-    return `/testing?${next.toString()}`
+    next.delete('note')
+    return reportCatalogPath(next)
   }
 
   function clearFilters() {
@@ -111,7 +140,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   }
 
   if (!authenticated) {
-    return <section className="card p-6"><h2 className="font-semibold">RHAIIS analysis reports</h2><p className="mt-2 text-sm text-gray-600">Sign in to view reports.</p></section>
+    return <section className="card p-6"><h1 className="text-2xl font-bold text-gray-900 font-display">RHAIIS analysis reports</h1><p className="mt-2 text-sm text-gray-600">Sign in to view reports.</p></section>
   }
 
   if (reportId) {
@@ -131,20 +160,24 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
           <>
             <header className="flex flex-wrap items-baseline justify-between gap-2">
               <div>
-                <h2 className="text-lg font-semibold">{detail.data.model || 'RHAIIS analysis report'}</h2>
+                <h1 className="text-2xl font-bold text-gray-900 font-display">{detail.data.model || 'RHAIIS analysis report'}</h1>
                 {detail.data.candidate && detail.data.baseline && (
                   <p className="text-sm text-gray-600">{detail.data.candidate} vs baseline {detail.data.baseline}</p>
                 )}
               </div>
               <div className="text-sm"><SourceJob report={detail.data} /></div>
             </header>
-            <iframe
-              className="h-[75vh] min-h-[30rem] w-full rounded-xl border border-gray-200 bg-white"
-              title="RHAIIS analysis report"
-              sandbox=""
-              referrerPolicy="no-referrer"
-              src={rhaiisReportsApi.htmlUrl(reportId)}
-            />
+            <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+              <iframe
+                className="h-[75vh] min-h-[30rem] w-full rounded-xl border border-gray-200 bg-white"
+                title="RHAIIS analysis report"
+                sandbox=""
+                referrerPolicy="no-referrer"
+                src={rhaiisReportsApi.htmlUrl(reportId)}
+              />
+              <RhaiisReportNotes key={`${viewer}:${reportId}`} reportId={reportId}
+                viewer={viewer} focus={isReportNoteId(noteId) ? noteId : undefined} />
+            </div>
           </>
         )}
       </section>
@@ -164,7 +197,7 @@ export default function RhaiisReports({ authenticated }: { authenticated: boolea
   return (
     <section className="space-y-4" aria-label="RHAIIS analysis reports">
       <div>
-        <h2 className="text-lg font-semibold text-gray-900">RHAIIS analysis reports</h2>
+        <h1 className="text-2xl font-bold text-gray-900 font-display">RHAIIS analysis reports</h1>
         {data?.last_synced && <p className="text-xs text-gray-500">Last synced {new Date(data.last_synced).toLocaleString()}</p>}
       </div>
       <div className="flex flex-wrap items-center justify-between gap-2">

@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import RhaiisReports from './RhaiisReports'
 import { consumeReportLoginDestination, rhaiisReportsApi, type RhaiisReportEntry } from '../services/api'
 
@@ -16,9 +16,9 @@ function Address() {
   return <output aria-label="Current query">{useLocation().search}</output>
 }
 
-function renderReports(authenticated: boolean, query = '?tab=reports') {
+function renderReports(authenticated: boolean, query = '') {
   return render(
-    <MemoryRouter initialEntries={[`/testing${query}`]}>
+    <MemoryRouter initialEntries={[`/results/rhaiis-analysis-reports${query}`]}>
       <QueryClientProvider client={new QueryClient()}>
         <RhaiisReports authenticated={authenticated} />
         <Address />
@@ -27,7 +27,25 @@ function renderReports(authenticated: boolean, query = '?tab=reports') {
   )
 }
 
-afterEach(() => vi.restoreAllMocks())
+class ReportStream extends EventTarget {
+  static instances: ReportStream[] = []
+  close = vi.fn()
+  constructor(readonly url: string) {
+    super()
+    ReportStream.instances.push(this)
+  }
+}
+
+beforeEach(() => {
+  ReportStream.instances = []
+  vi.stubGlobal('EventSource', ReportStream)
+  vi.spyOn(rhaiisReportsApi, 'notes').mockResolvedValue({ notes: [], focused_note: null, has_more: false })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
 
 it('keeps combined filters in the URL and opens HTML in a sandboxed frame', async () => {
   const list = vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({
@@ -53,6 +71,7 @@ it('keeps combined filters in the URL and opens HTML in a sandboxed frame', asyn
   expect(screen.queryByLabelText('Model')).not.toBeInTheDocument()
   fireEvent.click(await screen.findByRole('link', { name: 'Open report for rhaiis-analysis-1' }))
   const frame = await screen.findByTitle('RHAIIS analysis report')
+  expect(ReportStream.instances[0].close).toHaveBeenCalledOnce()
   expect(frame).toHaveAttribute('sandbox', '')
   expect(frame).toHaveAttribute('src', rhaiisReportsApi.htmlUrl(report.id))
   fireEvent.click(screen.getByRole('link', { name: 'Back to reports' }))
@@ -85,7 +104,7 @@ it('shows unpublished runs only on request and keeps the visibility in the URL',
     if (include_no_report && !status) reports.push(unpublished)
     return { reports, total: reports.length, facets: {}, last_synced: null, sync_delayed: false }
   })
-  renderReports(true, '?tab=reports&report_q=rhaiis')
+  renderReports(true, '?report_q=rhaiis')
   expect(await screen.findByText('Queued')).toBeVisible()
   expect(screen.queryByText('No report published')).not.toBeInTheDocument()
   expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ include_no_report: 0, q: 'rhaiis' }), expect.anything())
@@ -123,19 +142,119 @@ it('links to the internal job page from the catalog and viewer when history is m
 
 it('keeps the report and its HTML behind sign-in even for a direct link', () => {
   const get = vi.spyOn(rhaiisReportsApi, 'get')
-  renderReports(false, `?tab=reports&report=${report.id}`)
+  renderReports(false, `?report=${report.id}`)
   expect(screen.getByText('Sign in to view reports.')).toBeVisible()
+  expect(ReportStream.instances).toHaveLength(0)
   expect(get).not.toHaveBeenCalled()
+  expect(rhaiisReportsApi.notes).not.toHaveBeenCalled()
   expect(screen.queryByTitle('RHAIIS analysis report')).not.toBeInTheDocument()
 })
 
 it('restores a filtered Reports destination after Google sign-in', () => {
   const key = 'rhaiis-report-after-login'
   window.sessionStorage.setItem(key, `tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
-  expect(consumeReportLoginDestination()).toBe(`/testing?tab=reports&report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}&report_model=example%2Fmodel&report_baseline=3.6.0&report_page=2`)
   expect(consumeReportLoginDestination()).toBeUndefined()
+  window.sessionStorage.setItem(key, '')
+  expect(consumeReportLoginDestination()).toBe('/results/rhaiis-analysis-reports')
   window.sessionStorage.setItem(key, 'tab=reports&report=invalid')
   expect(consumeReportLoginDestination()).toBeUndefined()
   window.sessionStorage.setItem(key, 'tab=reports&report_status=ready')
-  expect(consumeReportLoginDestination()).toBe('/testing?tab=reports&report_status=ready')
+  expect(consumeReportLoginDestination()).toBe('/results/rhaiis-analysis-reports?report_status=ready')
+})
+
+
+it('shows a linked note on an archived report, links to other reports, and posts notes', async () => {
+  const noteId = 'a050d9a7-54c3-426c-921a-5887ffff163a'
+  const otherReportId = 'b'.repeat(64)
+  const referenced = `/results/rhaiis-analysis-reports?report=${otherReportId}`
+  const noteReference = `${referenced}&note=56b3ec7c-ece9-4cb2-8d87-693c2d591ce0`
+  vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({
+    reports: [], total: 0, facets: {}, last_synced: null, sync_delayed: false,
+  })
+  vi.spyOn(rhaiisReportsApi, 'get').mockResolvedValue({ ...report, has_job: false })
+  const note = {
+    id: noteId, author: 'A teammate', body: `Compare /testing?tab=reports&report=${otherReportId} with ${noteReference}. <b>Literal text</b>`,
+    section: 'Throughput chart', created_at: report.timestamp, updated_at: null,
+    can_edit: false, can_delete: false,
+  }
+  vi.mocked(rhaiisReportsApi.notes).mockResolvedValue({ notes: [], focused_note: note, has_more: false })
+  const add = vi.spyOn(rhaiisReportsApi, 'addNote').mockResolvedValue(note)
+  renderReports(true, `?report=${report.id}&note=${noteId}`)
+
+  const article = within(await screen.findByRole('article', { name: 'Linked note by A teammate' }))
+  expect(rhaiisReportsApi.notes).toHaveBeenCalledWith(report.id, 1, noteId, expect.anything())
+  expect(article.getByText('Throughput chart')).toBeVisible()
+  expect(article.getByText(/<b>Literal text<\/b>/)).toBeVisible()
+  expect(article.getByRole('link', { name: 'Linked report' })).toHaveAttribute('href', referenced)
+  expect(article.getByRole('link', { name: 'Linked note' })).toHaveAttribute('href', noteReference)
+  expect(article.queryByRole('button', { name: 'Edit' })).toBeNull()
+  expect(article.queryByRole('button', { name: 'Delete' })).toBeNull()
+  fireEvent.click(article.getByRole('button', { name: 'Copy link' }))
+  expect(await screen.findByLabelText('Copy this note link')).toHaveValue(
+    `${window.location.origin}/results/rhaiis-analysis-reports?report=${report.id}&note=${noteId}`,
+  )
+
+  fireEvent.change(screen.getByLabelText('Section or chart (optional)'), { target: { value: 'Throughput' } })
+  fireEvent.change(screen.getByLabelText('Add a note'), { target: { value: 'Compare this result with the baseline.' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Post note' }))
+  await waitFor(() => expect(add).toHaveBeenCalledWith(report.id, {
+    body: 'Compare this result with the baseline.', section: 'Throughput',
+  }))
+  await waitFor(() => expect(screen.getByLabelText('Add a note')).toHaveValue(''))
+  fireEvent.click(screen.getByRole('link', { name: 'Back to reports' }))
+  expect(screen.getByLabelText('Current query')).not.toHaveTextContent('note=')
+})
+
+it('restores a valid note link after Google sign-in', () => {
+  const noteId = 'a050d9a7-54c3-426c-921a-5887ffff163a'
+  const key = 'rhaiis-report-after-login'
+  const query = `tab=reports&report=${report.id}`
+  window.sessionStorage.setItem(key, `${query}&note=${noteId}`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}&note=${noteId}`)
+  window.sessionStorage.setItem(key, `${query}&note=invalid`)
+  expect(consumeReportLoginDestination()).toBe(`/results/rhaiis-analysis-reports?report=${report.id}`)
+})
+
+it('refreshes the same catalog page on a batch and reconnect, and stops listening on exit', async () => {
+  const page = { reports: [report], total: 26, facets: {}, last_synced: null, sync_delayed: false }
+  const list = vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue(page)
+  const view = renderReports(true, '?report_page=2&report_model=GLM')
+  await screen.findByText('Page 2 of 2')
+  const [stream] = ReportStream.instances
+  expect(stream.url).toBe('/api/v1/rhaiis/reports/events')
+  expect(list).toHaveBeenCalledTimes(1)
+  vi.useFakeTimers()
+  try {
+    await act(async () => { await vi.advanceTimersByTimeAsync(65_000) })
+    expect(list).toHaveBeenCalledTimes(1)
+    // The server sends the same invalidation on every subscription, including reconnects.
+    for (const count of [2, 3]) {
+      stream.dispatchEvent(new Event('catalog'))
+      stream.dispatchEvent(new Event('catalog'))
+      await act(async () => { await vi.advanceTimersByTimeAsync(200) })
+      expect(list).toHaveBeenCalledTimes(count)
+      expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ model: 'GLM', page: 2 }), expect.anything())
+    }
+    view.unmount()
+    expect(stream.close).toHaveBeenCalledOnce()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('closes the catalog subscription when the viewer signs out', async () => {
+  vi.spyOn(rhaiisReportsApi, 'list').mockResolvedValue({
+    reports: [report], total: 1, facets: {}, last_synced: null, sync_delayed: false,
+  })
+  const client = new QueryClient()
+  const page = (authenticated: boolean) => <MemoryRouter>
+    <QueryClientProvider client={client}><RhaiisReports authenticated={authenticated} /></QueryClientProvider>
+  </MemoryRouter>
+  const view = render(page(true))
+  await screen.findByText('Ready')
+  view.rerender(page(false))
+  expect(screen.getByText('Sign in to view reports.')).toBeVisible()
+  expect(ReportStream.instances).toHaveLength(1)
+  expect(ReportStream.instances[0].close).toHaveBeenCalledOnce()
 })
