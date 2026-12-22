@@ -5,12 +5,13 @@ import { load } from 'js-yaml'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fournosApi } from '../services/api'
 import { clearSession, getViewerCacheKey, setSession } from '../stores/authStore'
+import { OPEN_LOGIN_EVENT } from '../constants/events'
 import Testing from './Testing'
 
 afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks() })
 
-function submitClient() {
-  setSession({ username: 'viewer', role: 'user' })
+function submitClient(authenticated = true) {
+  if (authenticated) setSession({ username: 'viewer', role: 'user' })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [], total: 0 })
   client.setQueryData(['forge-projects'], [])
@@ -21,6 +22,30 @@ function submitClient() {
   client.setQueryData(['fournos-run-groups', false], [])
   return client
 }
+
+it('blocks the signed-out submit form and requests the existing sign-in action', () => {
+  const client = submitClient(false)
+  const submit = vi.spyOn(fournosApi, 'submitJob').mockResolvedValue({
+    status: 'ok', job_name: 'must-not-submit', redirect: '/testing/jobs/must-not-submit',
+  })
+  const dispatchEvent = vi.spyOn(window, 'dispatchEvent')
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=4']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('dialog', { name: 'Log in to submit a job' })).toHaveAccessibleDescription(
+    'Sign in to view and complete the submission form.'
+  )
+  const submitButton = screen.getByText('Submit Job').closest('button')!
+  expect(submitButton).toBeDisabled()
+  fireEvent.click(submitButton)
+  expect(submit).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+  expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: OPEN_LOGIN_EVENT }))
+})
 
 it('keeps project settings when editing Basics and resets them when choosing a different project', async () => {
   const client = submitClient()

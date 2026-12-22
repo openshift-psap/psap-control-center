@@ -49,6 +49,7 @@ import RhaiisReports from '../components/RhaiisReports'
 import JobNameSearch from '../components/JobNameSearch'
 import MlflowArtifactExplorer from '../components/MlflowArtifactExplorer'
 import { webLink } from '../utils/webLink'
+import { OPEN_LOGIN_EVENT } from '../constants/events'
 import {
   filterCptClusterOptions,
   filterRhaiisSingleClusters,
@@ -1927,8 +1928,14 @@ export default function Testing() {
   const [historyWorkItemKey, setHistoryWorkItemKey] = useState(initialHistory.work_item_key)
   const [historyTags, setHistoryTags] = useState(initialHistory.tags.join(', '))
   const [historyPerPage, setHistoryPerPage] = useState(initialHistory.per_page)
-  const authenticated = isAuthenticated()
+  const [authenticated, setAuthenticated] = useState(isAuthenticated())
   const { data: historyFilterOptions } = useHistoryFilterOptions(activeTab === 'history')
+  useEffect(() => {
+    const syncAuthentication = () => setAuthenticated(isAuthenticated())
+    syncAuthentication()
+    window.addEventListener('auth-change', syncAuthentication)
+    return () => window.removeEventListener('auth-change', syncAuthentication)
+  }, [])
   // History-only date + local time-of-day range filter. Empty historyDate
   // means "no time filter" — from/to only matter once a date is picked.
   const [historyDate, setHistoryDate] = useState(initialHistory.history_date)
@@ -2639,7 +2646,44 @@ export default function Testing() {
       {activeTab === 'submit' ? (
         <div className="rounded-xl bg-white shadow-sm border border-gray-200 p-6">
           <h2 className="text-lg font-semibold text-gray-900 mb-4">Submit a job</h2>
-          <SubmitForm onSubmitted={() => setTab('live')} />
+          {authenticated ? (
+            <SubmitForm onSubmitted={() => setTab('live')} />
+          ) : (
+            <div className="relative">
+              <fieldset disabled aria-hidden="true" className="min-w-0">
+                <div className="pointer-events-none select-none opacity-60">
+                  <SubmitForm onSubmitted={() => setTab('live')} />
+                </div>
+              </fieldset>
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="submit-login-heading"
+                aria-describedby="submit-login-description"
+                className="absolute inset-0 z-10 flex items-center justify-center rounded-xl bg-white/90 p-6 backdrop-blur-sm"
+              >
+                <div className="max-w-sm text-center">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-primary-100">
+                    <LockClosedIcon className="h-6 w-6 text-primary-600" aria-hidden="true" />
+                  </div>
+                  <h2 id="submit-login-heading" className="mt-3 text-lg font-semibold text-gray-900">
+                    Log in to submit a job
+                  </h2>
+                  <p id="submit-login-description" className="mt-1 text-sm text-gray-600">
+                    Sign in to view and complete the submission form.
+                  </p>
+                  <button
+                    type="button"
+                    autoFocus
+                    onClick={() => window.dispatchEvent(new CustomEvent(OPEN_LOGIN_EVENT))}
+                    className="mt-5 inline-flex items-center justify-center rounded-lg bg-primary-600 px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2"
+                  >
+                    Sign In
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ) : activeTab === 'reports' ? (
         <RhaiisReports authenticated={authenticated} />

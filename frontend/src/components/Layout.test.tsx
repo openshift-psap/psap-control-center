@@ -34,7 +34,8 @@ function renderLayout(entry: string, client = new QueryClient({ defaultOptions: 
   </QueryClientProvider>)
 }
 
-it('toggles Testing from its label without leaving the current view, and navigates from Jobs', () => {
+it('shows the signed-out Testing sidebar in workflow order and navigates to Submit', () => {
+  clearSession()
   renderLayout('/testing?tab=queued')
   const location = screen.getByLabelText('Current location')
 
@@ -42,16 +43,29 @@ it('toggles Testing from its label without leaving the current view, and navigat
   expect(location).toHaveTextContent('/testing?tab=queued')
   const toggle = screen.getByRole('button', { name: 'Expand Testing' })
   expect(toggle).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.queryByRole('link', { name: 'Jobs' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Submit' })).toBeNull()
 
   fireEvent.click(toggle)
   expect(toggle).toHaveAccessibleName('Collapse Testing')
   expect(toggle).toHaveAttribute('aria-expanded', 'true')
   expect(screen.queryByRole('link', { name: 'Testing' })).toBeNull()
-  const jobs = screen.getByRole('link', { name: 'Jobs' })
-  expect(jobs).toHaveAttribute('aria-current', 'page')
-  fireEvent.click(jobs)
-  expect(location).toHaveTextContent('/testing?tab=live')
+  const section = toggle.closest('li')!
+  const links = within(section).getAllByRole('link')
+  expect(links.map(link => link.textContent)).toEqual([
+    'Submit',
+    'Active / Historical Jobs',
+    'Automated Jobs',
+    'Inference Pipelines',
+  ])
+  expect(links.map(link => link.getAttribute('href'))).toEqual([
+    '/testing?tab=submit',
+    '/testing?tab=live',
+    '/testing?tab=schedules',
+    '/testing?tab=cpt',
+  ])
+
+  fireEvent.click(links[0])
+  expect(location).toHaveTextContent('/testing?tab=submit')
 })
 
 it('opens Coming Soon and toggles the saved dashboard choice on each Results activation', () => {
