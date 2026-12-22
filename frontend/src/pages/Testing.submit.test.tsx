@@ -5,12 +5,13 @@ import { load } from 'js-yaml'
 import { afterEach, expect, it, vi } from 'vitest'
 import { fournosApi } from '../services/api'
 import { clearSession, getViewerCacheKey, setSession } from '../stores/authStore'
+import { OPEN_LOGIN_EVENT } from '../constants/events'
 import Testing from './Testing'
 
 afterEach(() => { cleanup(); clearSession(); vi.restoreAllMocks() })
 
-function submitClient() {
-  setSession({ username: 'viewer', role: 'user' })
+function submitClient(authenticated = true) {
+  if (authenticated) setSession({ username: 'viewer', role: 'user' })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   client.setQueryData(['clusters', { activeOnly: false }], { clusters: [], total: 0 })
   client.setQueryData(['forge-projects'], [])
@@ -22,6 +23,26 @@ function submitClient() {
   client.setQueryData(['fournos-run-groups', false], [])
   return client
 }
+
+it('does not mount the submit form or form-specific reads for signed-out users', () => {
+  clearSession()
+  const client = submitClient(false)
+  const listPipelines = vi.spyOn(fournosApi, 'listPipelines').mockResolvedValue([])
+  const dispatchEvent = vi.spyOn(window, 'dispatchEvent')
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={['/testing?tab=submit&submit_type=forge&submit_step=2']}>
+      <Testing />
+    </MemoryRouter>
+  </QueryClientProvider>)
+
+  expect(screen.getByRole('heading', { name: 'Log in to submit a job' })).toBeVisible()
+  expect(screen.queryByRole('combobox', { name: 'Project' })).toBeNull()
+  expect(screen.queryByPlaceholderText('Search or type a cluster name...')).toBeNull()
+  expect(listPipelines).not.toHaveBeenCalled()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Sign In' }))
+  expect(dispatchEvent).toHaveBeenCalledWith(expect.objectContaining({ type: OPEN_LOGIN_EVENT }))
+})
 
 it.each([
   { schema: true, cluster: 'janus', gpuType: 'h200', gpuCount: 8 },

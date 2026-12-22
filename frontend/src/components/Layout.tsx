@@ -44,12 +44,13 @@ import { isAuthenticated, isAdmin, getDisplayName, clearSession } from '../store
 import { authApi } from '../services/api'
 import { useHearthStatus, useDisconnectHearth } from '../hooks/useHearth'
 import { useReservations } from '../hooks/useReservations'
+import { OPEN_LOGIN_EVENT } from '../constants/events'
 
 const testingSubnav = [
-  { id: 'jobs', name: 'Jobs', href: '/testing?tab=live' },
   { id: 'submit', name: 'Submit', href: '/testing?tab=submit' },
-  { id: 'cpt', name: 'CPT Jobs', href: '/testing?tab=cpt' },
-  { id: 'schedules', name: 'Schedules & Locks', href: '/testing?tab=schedules' },
+  { id: 'jobs', name: 'Active / Historical Jobs', href: '/testing?tab=live' },
+  { id: 'schedules', name: 'Automated Jobs', href: '/testing?tab=schedules' },
+  { id: 'cpt', name: 'Inference Pipelines', href: '/testing?tab=cpt' },
 ] as const
 
 const inferenceDashboards = [
@@ -315,11 +316,16 @@ export default function Layout() {
   const { data: pendingReservations } = useReservations({ status: 'pending' }, { enabled: admin })
   const pendingCount = admin ? pendingReservations?.total ?? 0 : 0
   const syncAuth = useCallback(() => setAuthed(isAuthenticated()), [])
+  const openLogin = useCallback(() => setLoginOpen(true), [])
 
   useEffect(() => {
     window.addEventListener('auth-change', syncAuth)
-    return () => window.removeEventListener('auth-change', syncAuth)
-  }, [syncAuth])
+    window.addEventListener(OPEN_LOGIN_EVENT, openLogin)
+    return () => {
+      window.removeEventListener('auth-change', syncAuth)
+      window.removeEventListener(OPEN_LOGIN_EVENT, openLogin)
+    }
+  }, [syncAuth, openLogin])
 
   useEffect(() => {
     try {
@@ -388,7 +394,7 @@ export default function Layout() {
         <li><SidebarPageLink name="Clusters" href="/clusters" icon={ServerStackIcon} onNavigate={onNavigate} /></li>
         <SidebarSection name="Testing" icon={BeakerIcon} expanded={sidebar.isExpanded('testing')}
           disabled={sidebar.busy} onToggle={() => sidebar.toggle('testing')}>
-          {testingSubnav.filter(sub => sub.id !== 'submit' || authed).map(sub => {
+          {testingSubnav.map(sub => {
             const active = isTestingSubnavActive(sub.id)
             return (
               <li key={sub.id}>
