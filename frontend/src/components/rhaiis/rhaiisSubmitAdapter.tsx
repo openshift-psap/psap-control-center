@@ -6,6 +6,7 @@ import { RHAIIS_WORKLOAD_KEYS, normalizeRhaiisOverrides, parseRhaiisOverrideLine
 export interface ProjectSubmitBasics {
   cluster: string
   clusterGpuType?: string
+  clusterGpuShortNames?: string[]
 }
 
 export interface ProjectDerivedState {
@@ -54,6 +55,7 @@ export interface ProjectSubmitAdapter {
     basics: ProjectSubmitBasics,
     activeFields: UiField[],
     values: Record<string, unknown>,
+    cptPipelineGpuType?: string | null,
   ): ProjectDerivedState
   handleFieldChange(context: FieldChangeContext): FieldChangeResult
   appendBasicsArgs(args: string[], basics: ProjectSubmitBasics): void
@@ -102,11 +104,11 @@ const CLUSTER_GPU_TYPES: Record<string, string> = {
   zeus: 'h200',
   'old-zeus': 'h200',
   b200: 'b200',
-  mi355x: 'mi355x',
+  mi355x: 'amd',
 }
 
 const GPU_PRODUCT_PATTERNS: Array<[RegExp, string]> = [
-  [/mi[-_\s]?355x/i, 'mi355x'],
+  [/mi[-_\s]?355x/i, 'amd'],
   [/\bb[-_\s]?200\b/i, 'b200'],
   [/\bh[-_\s]?200\b/i, 'h200'],
   [/\bgh[-_\s]?200\b/i, 'gh200'],
@@ -249,12 +251,18 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
     }
   },
 
-  getDerivedState(basics, activeFields, values) {
+  getDerivedState(basics, activeFields, values, cptPipelineGpuType) {
     const modelField = activeFields.find((field) => field.key === 'model')
     const selectedModelTp = modelTpSize(modelField, values.model) || 1
     const tpSize = Math.max(Number(values.tp_size) || selectedModelTp, 1)
+    const hearthShortNames = basics.clusterGpuShortNames ?? []
+    const pipelineGpuType = cptPipelineGpuType?.trim().toLowerCase()
+    // Match the backend's precedence for a CPT target with multiple GPU types.
+    const hearthGpuType = hearthShortNames.length === 1
+      ? hearthShortNames[0]
+      : hearthShortNames.find((shortName) => shortName === pipelineGpuType)
     return {
-      gpuType: canonicalFournosGpuType(basics.clusterGpuType)
+      gpuType: hearthGpuType || canonicalFournosGpuType(basics.clusterGpuType)
         || CLUSTER_GPU_TYPES[basics.cluster.trim().toLowerCase()]
         || '',
       selectedModelTp,
@@ -562,7 +570,7 @@ const rhaiisSubmitAdapter: ProjectSubmitAdapter = {
           readOnly
           className="input mt-1 bg-gray-50 text-gray-500"
         />
-        <p className="mt-1 text-xs text-gray-400">Derived from the selected Control Center cluster, with the RHAIIS profile as fallback.</p>
+        <p className="mt-1 text-xs text-gray-400">Fournos uses Hearth’s GPU short name when available.</p>
       </div>
     )
   },
